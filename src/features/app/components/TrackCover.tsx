@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { memo, useState } from 'react'
 import { convertFileSrc } from '@tauri-apps/api/core'
 import { Disc3 } from 'lucide-react'
 import { cn } from '../../../lib/cn'
@@ -20,7 +20,7 @@ const SIZE_CLASS: Record<TrackCoverProps['size'], string> = {
  * Квадратная миниатюра обложки альбома с аккуратной заглушкой,
  * если у трека нет встроенной/рядом лежащей обложки.
  */
-export function TrackCover({ coverPath, label, size }: TrackCoverProps) {
+export const TrackCover = memo(function TrackCover({ coverPath, label, size }: TrackCoverProps) {
   // Если файл обложки исчез/не читается WebView — показываем заглушку.
   const [failedPath, setFailedPath] = useState<string | null>(null)
   const showImage = Boolean(coverPath) && failedPath !== coverPath
@@ -46,4 +46,4 @@ export function TrackCover({ coverPath, label, size }: TrackCoverProps) {
       )}
     </span>
   )
-}
+})

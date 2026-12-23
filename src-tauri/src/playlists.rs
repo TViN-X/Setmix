@@ -24,10 +24,22 @@ static STORE_LOCK: Mutex<()> = Mutex::new(());
 pub struct Playlist {
   pub id: String,
   pub name: String,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub folder_id: Option<String>,
   pub created_at: u64,
   pub updated_at: u64,
   #[serde(default)]
   pub tracks: Vec<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaylistFolder {
+  pub id: String,
+  pub name: String,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub parent_id: Option<String>,
+  pub created_at: u64,
 }
 
 fn now_ms() -> u64 {
@@ -89,6 +101,9 @@ fn list_in_dir(dir: &Path) -> Vec<Playlist> {
     if path.extension().and_then(|e| e.to_str()) != Some("json") {
       continue;
     }
+    if path.file_name().and_then(|n| n.to_str()) == Some("folders.json") {
+      continue;
+    }
     match read_playlist(&path) {
       Ok(playlist) => {
         if validate_id(&playlist.id).is_ok() {
@@ -140,12 +155,71 @@ fn delete_in_dir(dir: &Path, id: &str) -> Result<bool, String> {
   }
 }
 
+fn folders_file_path(dir: &Path) -> PathBuf {
+  dir.join("folders.json")
+}
+
+fn read_folders_in_dir(dir: &Path) -> Vec<PlaylistFolder> {
+  let path = folders_file_path(dir);
+  let Ok(raw) = fs::read_to_string(&path) else {
+    return Vec::new();
+  };
+  let Ok(folders) = serde_json::from_str::<Vec<PlaylistFolder>>(&raw) else {
+    eprintln!("[setmix] повреждённый файл папок '{}'", path.display());
+    return Vec::new();
+  };
+  folders
+    .into_iter()
+    .filter(|f| validate_id(&f.id).is_ok() && !f.name.trim().is_empty())
+    .collect()
+}
+
+fn write_folders_in_dir(dir: &Path, folders: Vec<PlaylistFolder>) -> Result<Vec<PlaylistFolder>, String> {
+  let mut cleaned = Vec::with_capacity(folders.len());
+  for mut f in folders {
+    validate_id(&f.id)?;
+    f.name = normalize_name(&f.name)?;
+    if let Some(pid) = f.parent_id.as_deref() {
+      validate_id(pid)?;
+    }
+    if f.created_at == 0 {
+      f.created_at = now_ms();
+    }
+    cleaned.push(f);
+  }
+  let target = folders_file_path(dir);
+  let tmp = dir.join("folders.json.tmp");
+  let json = serde_json::to_string_pretty(&cleaned).map_err(|e| format!("Не удалось сериализовать папки: {e}"))?;
+  fs::write(&tmp, json.as_bytes()).map_err(|e| format!("Не удалось сохранить папки: {e}"))?;
+  if let Err(e) = fs::rename(&tmp, &target) {
+    let _ = fs::remove_file(&tmp);
+    return Err(format!("Не удалось сохранить папки: {e}"));
+  }
+  Ok(cleaned)
+}
+
 /// Все сохранённые сеты, сначала недавно изменённые.
 #[tauri::command]
 pub fn list_playlists(app: AppHandle) -> Result<Vec<Playlist>, String> {
   let _guard = STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
   let dir = playlists_dir(&app)?;
   Ok(list_in_dir(&dir))
+}
+
+/// Список папок библиотеки сетов.
+#[tauri::command]
+pub fn list_playlist_folders(app: AppHandle) -> Result<Vec<PlaylistFolder>, String> {
+  let _guard = STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+  let dir = playlists_dir(&app)?;
+  Ok(read_folders_in_dir(&dir))
+}
+
+/// Перезаписывает дерево папок библиотеки сетов.
+#[tauri::command]
+pub fn save_playlist_folders(app: AppHandle, folders: Vec<PlaylistFolder>) -> Result<Vec<PlaylistFolder>, String> {
+  let _guard = STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+  let dir = playlists_dir(&app)?;
+  write_folders_in_dir(&dir, folders)
 }
 
 /// Создаёт новый сет или обновляет существующий (по `id`) и возвращает
@@ -205,6 +279,7 @@ mod tests {
     Playlist {
       id: id.to_string(),
       name: name.to_string(),
+      folder_id: None,
       created_at: 0,
       updated_at: 0,
       tracks: (0..tracks)

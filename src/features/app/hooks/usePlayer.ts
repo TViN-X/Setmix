@@ -4,6 +4,12 @@ import { PLAYER_VOLUME_STORAGE_KEY } from '../constants'
 import { readSavedPlayerVolume } from '../helpers'
 import type { Job } from '../types'
 
+const normalizePathKey = (p: string) => p.replace(/\\/g, '/').toLowerCase()
+
+function sameTrack(a: Pick<Job, 'jobId' | 'inputPath'>, b: Pick<Job, 'jobId' | 'inputPath'>) {
+  return a.jobId === b.jobId || normalizePathKey(a.inputPath) === normalizePathKey(b.inputPath)
+}
+
 /**
  * Управление плеером: <audio>, громкость (localStorage), перемотка,
  * очередь предыдущий/следующий, MediaSession-хоткеи.
@@ -39,7 +45,7 @@ export function usePlayer(jobs: Job[]) {
 
   const playingQueueIndex = useMemo(() => {
     if (!playingJob) return -1
-    return jobs.findIndex((j) => j.jobId === playingJob.jobId)
+    return jobs.findIndex((j) => sameTrack(j, playingJob))
   }, [jobs, playingJob])
 
   useEffect(() => {
@@ -76,7 +82,7 @@ export function usePlayer(jobs: Job[]) {
   }, [volume])
 
   const onPlayRow = useCallback((job: Job) => {
-    setPlayingJob((current) => (current?.jobId === job.jobId ? current : job))
+    setPlayingJob((current) => (current && sameTrack(current, job) ? current : job))
     setIsAudioPaused(false)
   }, [])
 
@@ -84,7 +90,7 @@ export function usePlayer(jobs: Job[]) {
     setPlayingJob((cur) => {
       if (!cur) return null
       const list = jobsRef.current
-      const idx = list.findIndex((j) => j.jobId === cur.jobId)
+      const idx = list.findIndex((j) => sameTrack(j, cur))
       if (idx <= 0) return cur
       return list[idx - 1]!
     })
@@ -95,7 +101,7 @@ export function usePlayer(jobs: Job[]) {
     setPlayingJob((cur) => {
       if (!cur) return null
       const list = jobsRef.current
-      const idx = list.findIndex((j) => j.jobId === cur.jobId)
+      const idx = list.findIndex((j) => sameTrack(j, cur))
       if (idx < 0 || idx >= list.length - 1) return cur
       return list[idx + 1]!
     })
@@ -104,13 +110,13 @@ export function usePlayer(jobs: Job[]) {
 
   const onToggleRowPlayback = useCallback(
     (job: Job) => {
-      if (playingJob?.jobId === job.jobId) {
+      if (playingJob && sameTrack(playingJob, job)) {
         setIsAudioPaused((p) => !p)
         return
       }
       onPlayRow(job)
     },
-    [onPlayRow, playingJob?.jobId],
+    [onPlayRow, playingJob],
   )
 
   const onToggleMute = useCallback(() => {

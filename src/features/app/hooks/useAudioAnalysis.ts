@@ -1,22 +1,99 @@
 import { useCallback, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react'
-import { analyzeAudioBpmAndCamelotKey } from '../../../lib/audio-analysis-essentia'
+import { analyzeAudioBpmAndCamelotKey, analyzeKeyFromRustPcm } from '../../../lib/audio-analysis-essentia'
 import { getFileTags, setFileTags } from '../../../lib/tauri-tags'
 import {
   analyzeTrack,
   getTrackAnalysis,
   saveTrackAnalysis,
 } from '../../../lib/tauri-track-analysis'
+import { yieldToMainThread } from '../../../lib/yield-main-thread'
 import type { Job } from '../types'
 
-export function isJobAnalyzed(job: Job) {
+export function isJobAnalyzed(job: { analysisBpm?: string | null; analysisCamelotKey?: string | null }) {
   const bpmOk = job.analysisBpm != null && job.analysisBpm.trim().length > 0
   const keyOk = job.analysisCamelotKey != null && job.analysisCamelotKey.trim().length > 0
   return bpmOk || keyOk
 }
 
+// 2 потока дают хорошее ускорение и оставляют запас CPU для плавного UI и плеера.
+const ANALYSIS_CONCURRENCY = 2
+
+async function analyzeSingleTrack(params: {
+  inputPath: string
+  inputName: string
+  getAudioCtx: () => AudioContext
+  isCancelled: () => boolean
+}): Promise<{ bpm: string | null; camelotKey: string | null; tagWarning: string | null }> {
+  const { inputPath, inputName, getAudioCtx, isCancelled } = params
+
+  // 1) Rust analyze_track (BELOW_NORMAL_PRIORITY_CLASS) декодирует файл ОДИН раз,
+  //    строит точную сетку + 3-полосную волну и кэширует 18с i16-сегменты.
+  const prevCachedPromise = getTrackAnalysis(inputPath).catch(() => null)
+  const [prevCached, fullRaw] = await Promise.all([
+    prevCachedPromise,
+    analyzeTrack(inputPath, null, true),
+  ])
+
+  if (isCancelled()) return { bpm: null, camelotKey: null, tagWarning: null }
+
+  // 2) Передаём бинарный буфер напрямую в Web Worker (0 мс нагрузки на main thread!).
+  //    Fallback на AudioContext.decodeAudioData только если кэш уже был готов и Rust не декодировал.
+  let keyRes = await analyzeKeyFromRustPcm(inputPath).catch(() => null)
+  if (!keyRes) {
+    keyRes = await analyzeAudioBpmAndCamelotKey({
+      inputPath,
+      webAudioCtx: getAudioCtx(),
+      skipBpm: true,
+    })
+  }
+
+  let full = fullRaw
+  if (prevCached) {
+    full = {
+      ...full,
+      mainCueMs: prevCached.mainCueMs ?? full.mainCueMs,
+      hotCues: prevCached.hotCues?.some(Boolean) ? prevCached.hotCues : full.hotCues,
+    }
+  }
+
+  const finalBpm =
+    Number.isFinite(full.bpm) && full.bpm > 0
+      ? String(Math.round(full.bpm * 100) / 100)
+      : keyRes.bpm
+  const finalKey = keyRes.camelotKey
+
+  if (isCancelled()) return { bpm: finalBpm, camelotKey: finalKey, tagWarning: null }
+
+  // 2) Записываем теги в файл (если файл сейчас проигрывается и заблокирован ОС —
+  //    не прерываем анализ, результат всё равно сохранится в кэш и интерфейс).
+  let tagWarning: string | null = null
+  try {
+    const existing = await getFileTags(inputPath)
+    if (!isCancelled() && ((finalBpm && finalBpm.trim() !== '') || (finalKey && finalKey.trim() !== ''))) {
+      await setFileTags(inputPath, {
+        title: existing.title ?? null,
+        artist: existing.artist ?? null,
+        album: existing.album ?? null,
+        genre: existing.genre ?? null,
+        rating: existing.rating ?? null,
+        bpm: finalBpm ?? existing.bpm ?? null,
+        initialKey: finalKey ?? existing.initialKey ?? null,
+      })
+    }
+  } catch (tagErr) {
+    const msg = tagErr instanceof Error ? tagErr.message : String(tagErr)
+    tagWarning = `Теги не записаны для «${inputName}»: ${msg}`
+  }
+
+  // 3) Сохраняем анализ ПОСЛЕ записи тегов, чтобы подпись файла была актуальной.
+  await saveTrackAnalysis(full)
+
+  return { bpm: finalBpm, camelotKey: finalKey, tagWarning }
+}
+
 /**
- * Анализ BPM/KEY: прогресс, отмена, запись тегов в файл, подтверждение
- * повторного анализа уже проанализированных треков.
+ * Анализ BPM/KEY и сетки/волны: параллельный пул воркеров, отмена,
+ * запись тегов в файл, без остановки текущего воспроизведения.
  */
 export function useAudioAnalysis(params: {
   jobs: Job[]
@@ -25,14 +102,9 @@ export function useAudioAnalysis(params: {
   isConverting: boolean
   stopPlayback: () => void
   playingJobId: string | null
-  /**
-   * Единая система анализа: после того как трек проанализирован в таблице,
-   * его сохранённый анализ (BPM + волна) изменился — таблице нужно
-   * перечитать мини-волну.
-   */
   onAnalysisSaved?: (jobId: string) => void
 }) {
-  const { jobs, setJobs, checkedJobIds, isConverting, stopPlayback, playingJobId, onAnalysisSaved } = params
+  const { jobs, setJobs, checkedJobIds, isConverting, onAnalysisSaved } = params
   const [isAnalyzingFiles, setIsAnalyzingFiles] = useState(false)
   const [analysisProgressCurrent, setAnalysisProgressCurrent] = useState(0)
   const [analysisProgressTotal, setAnalysisProgressTotal] = useState(0)
@@ -68,120 +140,49 @@ export function useAudioAnalysis(params: {
       setAnalysisProgressCurrent(0)
       setAnalysisProgressTotal(target.length)
       setAnalysisCurrentFileName('')
-      setAnalysisCurrentStep('Подготовка')
+      setAnalysisCurrentStep(`Параллельный анализ (${Math.min(ANALYSIS_CONCURRENCY, target.length)} потока)…`)
       analysisCancelRef.current = false
 
-      // На время анализа выключаем плеер, чтобы избежать конкуренции за файл на Windows.
-      if (playingJobId != null) stopPlayback()
-
+      // Воспроизведение НЕ останавливаем — треки можно слушать во время анализа.
+      let fallbackAudioCtx: AudioContext | null = null
+      const getAudioCtx = () => {
+        if (!fallbackAudioCtx) fallbackAudioCtx = new AudioContext()
+        return fallbackAudioCtx
+      }
       try {
-        // Один AudioContext на все треки.
-        const audioCtx = new AudioContext()
-        try {
-          for (let i = 0; i < target.length; i++) {
-            if (analysisCancelRef.current) break
-            const job = target[i]
+        let nextIdx = 0
+        let completed = 0
+        const workerCount = Math.min(ANALYSIS_CONCURRENCY, target.length)
+
+        const runWorker = async () => {
+          while (!analysisCancelRef.current) {
+            const i = nextIdx++
+            if (i >= target.length) break
+            const job = target[i]!
             setAnalysisCurrentFileName(job.inputName)
-            setAnalysisCurrentStep('Декодирование и анализ BPM/KEY')
+            setAnalysisCurrentStep('Анализ сетки, волны и тональности…')
+
             try {
-              const res = await analyzeAudioBpmAndCamelotKey({ inputPath: job.inputPath, webAudioCtx: audioCtx })
-              if (analysisCancelRef.current) break
-
-              // 1) Теги в файл (BPM/KEY). Пишем ДО сохранения полного анализа:
-              // запись тегов меняет размер/время файла, и подпись кэша должна
-              // сниматься уже после неё, иначе анализ тут же станет «устаревшим».
-              try {
-                setAnalysisCurrentStep('Запись тегов в файл')
-                const existing = await getFileTags(job.inputPath)
-                if (analysisCancelRef.current) break
-                const hasNewBpm = res.bpm != null && res.bpm.trim() !== ''
-                const hasNewKey = res.camelotKey != null && res.camelotKey.trim() !== ''
-                if (hasNewBpm || hasNewKey) {
-                  await setFileTags(job.inputPath, {
-                    title: existing.title ?? null,
-                    artist: existing.artist ?? null,
-                    album: existing.album ?? null,
-                    genre: existing.genre ?? null,
-                    rating: existing.rating ?? null,
-                    bpm: hasNewBpm ? res.bpm : existing.bpm ?? null,
-                    initialKey: hasNewKey ? res.camelotKey : existing.initialKey ?? null,
-                  })
-                }
-              } catch (tagErr) {
-                const msg = tagErr instanceof Error ? tagErr.message : String(tagErr)
-                const line = `Теги не записаны для «${job.inputName}»: ${msg}`
-                setAnalysisError((prev) => (prev ? `${prev}\n${line}` : line))
+              const { bpm, camelotKey, tagWarning } = await analyzeSingleTrack({
+                inputPath: job.inputPath,
+                inputName: job.inputName,
+                getAudioCtx,
+                isCancelled: () => analysisCancelRef.current,
+              })
+              if (tagWarning) {
+                setAnalysisError((prev) => (prev ? `${prev}\n${tagWarning}` : tagWarning))
               }
-              if (analysisCancelRef.current) break
-
-              // 2) Единая система анализа: полный анализ трека (BPM, сетка,
-              // волна) сохраняется в тот же кэш, который читает редактор.
-              // Таким образом после анализа в таблице редактор открывает трек
-              // уже с готовыми битами и волной, а не пересчитывает заново.
-              try {
-                setAnalysisCurrentStep('Сохранение анализа и волны')
-                // Ориентир для сетки — свежий BPM из этого же анализа (Essentia),
-                // а не устаревшее значение строки таблицы: сетка и фаза должны
-                // строиться под тот BPM, который затем будет показан в таблице.
-                const freshNum = res.bpm != null ? Number(String(res.bpm).trim().replace(',', '.')) : NaN
-                const oldNum = Number((job.analysisBpm ?? '').trim().replace(',', '.'))
-                const hint =
-                  Number.isFinite(freshNum) && freshNum > 0
-                    ? freshNum
-                    : Number.isFinite(oldNum) && oldNum > 0
-                      ? oldNum
-                      : null
-                let full = await getTrackAnalysis(job.inputPath)
-                if (!full || !full.waveform) {
-                  full = await analyzeTrack(job.inputPath, hint)
-                }
-                if (analysisCancelRef.current) break
-                // Единственный источник истины для BPM — сетка сохранённого
-                // анализа (full.bpm): ровно под этот темп построены биты.
-                // В таблицу и в теги уходит именно он, чтобы подписи и сетка
-                // не разошлись (Essentia могла дать 125.29, сетка — 125.0).
-                await saveTrackAnalysis(full)
-                const gridBpm =
-                  Number.isFinite(full.bpm) && full.bpm > 0
-                    ? String(Math.round(full.bpm * 100) / 100)
-                    : res.bpm
-                if (gridBpm !== res.bpm) {
-                  try {
-                    const existing = await getFileTags(job.inputPath)
-                    await setFileTags(job.inputPath, {
-                      title: existing.title ?? null,
-                      artist: existing.artist ?? null,
-                      album: existing.album ?? null,
-                      genre: existing.genre ?? null,
-                      rating: existing.rating ?? null,
-                      bpm: gridBpm,
-                      initialKey: res.camelotKey ?? existing.initialKey ?? null,
-                    })
-                  } catch {
-                    /* теги уже пытались записать выше; расхождение не критично */
-                  }
-                }
-                res.bpm = gridBpm ?? res.bpm
-                onAnalysisSaved?.(job.jobId)
-              } catch (anErr) {
-                const msg = anErr instanceof Error ? anErr.message : String(anErr)
-                setAnalysisError((prev) => (prev ? `${prev}\n${msg}` : `Анализ трека не сохранён для «${job.inputName}»: ${msg}`))
-              }
-
+              onAnalysisSaved?.(job.jobId)
               setJobs((current) =>
                 current.map((j) =>
                   j.jobId === job.jobId
-                    ? {
-                        ...j,
-                        analysisBpm: res.bpm,
-                        analysisCamelotKey: res.camelotKey,
-                      }
+                    ? { ...j, analysisBpm: bpm, analysisCamelotKey: camelotKey }
                     : j,
                 ),
               )
             } catch (e) {
               const detail = (() => {
-                if (e instanceof Error) return e.stack ?? e.message
+                if (e instanceof Error && e.message) return e.message
                 if (typeof e === 'string') return e
                 try {
                   return JSON.stringify(e)
@@ -190,24 +191,18 @@ export function useAudioAnalysis(params: {
                 }
               })()
               const message = `Ошибка анализа трека: ${job.inputName} (${i + 1}/${target.length}): ${detail}`
-              setAnalysisError(message)
-              setJobs((current) =>
-                current.map((j) =>
-                  j.jobId === job.jobId
-                    ? { ...j, analysisBpm: null, analysisCamelotKey: null }
-                    : j,
-                ),
-              )
+              setAnalysisError((prev) => (prev ? `${prev}\n${message}` : message))
+            } finally {
+              completed += 1
+              setAnalysisProgressCurrent(completed)
+              await yieldToMainThread()
             }
-
-            setAnalysisProgressCurrent(i + 1)
-            setAnalysisCurrentStep('Готово')
           }
-        } finally {
-          // Некоторые WebAudio-реализации бросают исключение при close; игнорируем.
-          void audioCtx.close().catch(() => {})
         }
+
+        await Promise.all(Array.from({ length: workerCount }, () => runWorker()))
       } finally {
+        if (fallbackAudioCtx) void (fallbackAudioCtx as AudioContext).close().catch(() => {})
         setIsAnalyzingFiles(false)
         setAnalysisProgressCurrent(0)
         setAnalysisProgressTotal(0)
@@ -216,7 +211,78 @@ export function useAudioAnalysis(params: {
         analysisCancelRef.current = false
       }
     },
-    [isAnalyzingFiles, isConverting, jobs, playingJobId, setJobs, stopPlayback, onAnalysisSaved],
+    [isAnalyzingFiles, isConverting, jobs, setJobs, onAnalysisSaved],
+  )
+
+  /** Анализ произвольного списка треков библиотеки (в т.ч. из не открытых сетов). */
+  const analyzeLibraryPaths = useCallback(
+    async (
+      items: Array<{ inputPath: string; inputName: string }>,
+      onTrackResult?: (inputPath: string, bpm: string | null, camelotKey: string | null) => void,
+    ) => {
+      if (isConverting || isAnalyzingFiles || items.length === 0) return
+
+      setAnalysisError(null)
+      setIsAnalyzingFiles(true)
+      setAnalysisProgressCurrent(0)
+      setAnalysisProgressTotal(items.length)
+      setAnalysisCurrentFileName('')
+      setAnalysisCurrentStep(`Анализ библиотеки (${Math.min(ANALYSIS_CONCURRENCY, items.length)} потока)…`)
+      analysisCancelRef.current = false
+
+      let libFallbackAudioCtx: AudioContext | null = null
+      const getLibAudioCtx = () => {
+        if (!libFallbackAudioCtx) libFallbackAudioCtx = new AudioContext()
+        return libFallbackAudioCtx
+      }
+      try {
+        let nextIdx = 0
+        let completed = 0
+        const workerCount = Math.min(ANALYSIS_CONCURRENCY, items.length)
+
+        const runWorker = async () => {
+          while (!analysisCancelRef.current) {
+            const i = nextIdx++
+            if (i >= items.length) break
+            const item = items[i]!
+            setAnalysisCurrentFileName(item.inputName)
+            setAnalysisCurrentStep('Анализ библиотеки…')
+
+            try {
+              const { bpm, camelotKey, tagWarning } = await analyzeSingleTrack({
+                inputPath: item.inputPath,
+                inputName: item.inputName,
+                getAudioCtx: getLibAudioCtx,
+                isCancelled: () => analysisCancelRef.current,
+              })
+              if (tagWarning) {
+                setAnalysisError((prev) => (prev ? `${prev}\n${tagWarning}` : tagWarning))
+              }
+              onTrackResult?.(item.inputPath, bpm, camelotKey)
+            } catch (e) {
+              const detail = e instanceof Error ? e.message : String(e)
+              const message = `Ошибка анализа трека: ${item.inputName}: ${detail}`
+              setAnalysisError((prev) => (prev ? `${prev}\n${message}` : message))
+            } finally {
+              completed += 1
+              setAnalysisProgressCurrent(completed)
+              await yieldToMainThread()
+            }
+          }
+        }
+
+        await Promise.all(Array.from({ length: workerCount }, () => runWorker()))
+      } finally {
+        if (libFallbackAudioCtx) void (libFallbackAudioCtx as AudioContext).close().catch(() => {})
+        setIsAnalyzingFiles(false)
+        setAnalysisProgressCurrent(0)
+        setAnalysisProgressTotal(0)
+        setAnalysisCurrentFileName('')
+        setAnalysisCurrentStep('Ожидание')
+        analysisCancelRef.current = false
+      }
+    },
+    [isAnalyzingFiles, isConverting],
   )
 
   const requestAnalyzeJobs = useCallback(
@@ -235,7 +301,6 @@ export function useAudioAnalysis(params: {
         return
       }
 
-      // Есть уже проанализированные треки — спрашиваем, что делать.
       setAnalysisConfirm({ jobIds, total: eligible.length, analyzedCount, unanalyzedCount })
     },
     [isAnalyzingFiles, isConverting, jobs, runAnalysisForJobIds],
@@ -253,7 +318,7 @@ export function useAudioAnalysis(params: {
 
   const cancelAnalysis = useCallback(() => {
     analysisCancelRef.current = true
-    setAnalysisCurrentStep('Отмена… завершаю текущую операцию')
+    setAnalysisCurrentStep('Отмена… завершаю текущие операции')
   }, [])
 
   return {
@@ -267,6 +332,7 @@ export function useAudioAnalysis(params: {
     setAnalysisConfirm,
     analysisTargetCount,
     runAnalysisForJobIds,
+    analyzeLibraryPaths,
     requestAnalyzeJobs,
     onAnalyzeFiles,
     cancelAnalysis,

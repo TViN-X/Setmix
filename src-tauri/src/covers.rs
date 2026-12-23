@@ -6,6 +6,10 @@
 //! Встроенная обложка один раз извлекается ffmpeg в JPEG-кеш в app local data.
 
 use crate::ffmpeg::{apply_no_window, resolve_binary};
+use lofty::config::ParseOptions;
+use lofty::file::TaggedFileExt;
+use lofty::picture::{MimeType, PictureType};
+use lofty::probe::Probe;
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -145,9 +149,94 @@ pub fn find_sidecar_cover(input: &Path) -> Option<PathBuf> {
   best.map(|(_, _, path)| path)
 }
 
+/// Быстрое in-process извлечение встроенной обложки через lofty (~1 мс, без запуска ffmpeg).
+/// Возвращает:
+/// - `Some(Some(path))` — обложка найдена и закеширована
+/// - `Some(None)` — файл успешно прочитан, встроенной обложки точно нет (ffmpeg не нужен)
+/// - `None` — lofty не смог разобрать контейнер (нужен fallback на ffmpeg)
+fn extract_embedded_cover_fast(input: &Path, cache_dir: &Path) -> Option<Option<PathBuf>> {
+  let stamp = cache_stamp(input);
+  for ext in ["jpg", "png", "webp"] {
+    let cand = cache_dir.join(format!("{stamp}.{ext}"));
+    if cand.is_file() {
+      return Some(Some(cand));
+    }
+  }
+
+  let tagged = Probe::open(input)
+    .ok()?
+    .options(ParseOptions::new().read_properties(false))
+    .read()
+    .ok()?;
+
+  let mut best_pic = None;
+  if let Some(tag) = tagged.primary_tag() {
+    for pic in tag.pictures() {
+      if pic.data().is_empty() {
+        continue;
+      }
+      if pic.pic_type() == PictureType::CoverFront {
+        best_pic = Some(pic);
+        break;
+      }
+      if best_pic.is_none() {
+        best_pic = Some(pic);
+      }
+    }
+  }
+  if best_pic.is_none() {
+    for tag in tagged.tags() {
+      for pic in tag.pictures() {
+        if pic.data().is_empty() {
+          continue;
+        }
+        if pic.pic_type() == PictureType::CoverFront {
+          best_pic = Some(pic);
+          break;
+        }
+        if best_pic.is_none() {
+          best_pic = Some(pic);
+        }
+      }
+      if best_pic.is_some() {
+        break;
+      }
+    }
+  }
+
+  let Some(pic) = best_pic else {
+    return Some(None);
+  };
+
+  let ext = match pic.mime_type() {
+    Some(MimeType::Png) => "png",
+    Some(MimeType::Unknown(s)) if s.eq_ignore_ascii_case("image/webp") => "webp",
+    _ => "jpg",
+  };
+  if fs::create_dir_all(cache_dir).is_err() {
+    return None;
+  }
+  let dest = cache_dir.join(format!("{stamp}.{ext}"));
+  let tmp = cache_dir.join(format!("{stamp}.{}.{ext}.tmp", uuid::Uuid::new_v4()));
+  if fs::write(&tmp, pic.data()).is_ok() && fs::rename(&tmp, &dest).is_ok() {
+    return Some(Some(dest));
+  }
+  let _ = fs::remove_file(&tmp);
+  if dest.is_file() {
+    Some(Some(dest))
+  } else {
+    None
+  }
+}
+
 /// Полный поиск обложки для трека. Возвращает путь к файлу-изображению
 /// (встроенная обложка — файл в кеше приложения) или `None`.
 pub fn resolve_cover_file(ffmpeg_bin: Option<&Path>, cache_dir: &Path, input: &Path) -> Option<PathBuf> {
+  match extract_embedded_cover_fast(input, cache_dir) {
+    Some(Some(cover)) => return Some(cover),
+    Some(None) => return find_sidecar_cover(input),
+    None => {}
+  }
   if let Some(ffmpeg) = ffmpeg_bin {
     if let Some(cover) = ensure_embedded_cover(ffmpeg, input, cache_dir) {
       return Some(cover);

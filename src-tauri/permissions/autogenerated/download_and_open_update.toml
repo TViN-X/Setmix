@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-download-and-open-update"
+description = "Enables the download_and_open_update command without any pre-configured scope."
+commands.allow = ["download_and_open_update"]
+
+[[permission]]
+identifier = "deny-download-and-open-update"
+description = "Denies the download_and_open_update command without any pre-configured scope."
+commands.deny = ["download_and_open_update"]

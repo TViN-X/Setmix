@@ -1,10 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { cn } from '../lib/cn'
+import { formatDuration } from '../lib/format'
 import { yieldToMainThread } from '../lib/yield-main-thread'
 
 const WAVEFORM_BAR_COUNT = 520
 const waveformSessionCache = new Map<string, Float32Array>()
 
+/**
+ * Извлекает динамичную огибающую волны (RMS + Peak гибрид) и нормирует по
+ * 5–98 перцентилю с контрастной кривой: мощные «кирпичные» треки показывают
+ * читаемую разницу между дропом, грувом и ямами вместо сплошного забора.
+ */
 async function extractPeaks(
   audioBuffer: AudioBuffer,
   barCount: number,
@@ -13,32 +19,52 @@ async function extractPeaks(
   const channels = audioBuffer.numberOfChannels
   const len = audioBuffer.length
   const samplesPerBar = Math.max(1, Math.floor(len / barCount))
-  const out = new Float32Array(barCount)
+  const raw = new Float32Array(barCount)
   const channelData = Array.from({ length: channels }, (_, c) => audioBuffer.getChannelData(c))
-  const yieldEvery = 16
+  const yieldEvery = 24
+  const chCount = Math.max(1, channels)
+
   for (let i = 0; i < barCount; i++) {
     if (isCancelled()) return null
     const start = i * samplesPerBar
     const end = Math.min(start + samplesPerBar, len)
-    let max = 0
-    for (let si = start; si < end; si++) {
+    const count = Math.max(1, end - start)
+    // Прореживание внутри длинного окна ускоряет расчёт без потери формы огибающей.
+    const step = Math.max(1, Math.floor(count / 256))
+    let sumSq = 0
+    let maxPeak = 0
+    let sampled = 0
+
+    for (let si = start; si < end; si += step) {
       let sum = 0
       for (let c = 0; c < channels; c++) {
-        sum += Math.abs(channelData[c]?.[si] ?? 0)
+        sum += channelData[c]?.[si] ?? 0
       }
-      const avg = sum / Math.max(1, channels)
-      if (avg > max) max = avg
+      const s = sum / chCount
+      const abs = Math.abs(s)
+      sumSq += s * s
+      if (abs > maxPeak) maxPeak = abs
+      sampled += 1
     }
-    out[i] = Math.sqrt(max)
+
+    const rms = sampled > 0 ? Math.sqrt(sumSq / sampled) : 0
+    raw[i] = rms * 0.78 + maxPeak * 0.22
+
     if ((i + 1) % yieldEvery === 0) await yieldToMainThread()
   }
+
   if (isCancelled()) return null
-  let m = 0.0001
+
+  const sorted = Array.from(raw).sort((a, b) => a - b)
+  const pLow = sorted[Math.floor(sorted.length * 0.05)] ?? 0
+  const pHigh = sorted[Math.floor(sorted.length * 0.98)] ?? 1
+  const range = Math.max(0.0001, pHigh - pLow)
+
+  const out = new Float32Array(barCount)
   for (let i = 0; i < barCount; i++) {
-    if (out[i] > m) m = out[i]
-  }
-  for (let i = 0; i < barCount; i++) {
-    out[i] = out[i] / m
+    const norm = Math.max(0, Math.min(1, (raw[i]! - pLow) / range))
+    const shaped = Math.pow(norm, 1.35)
+    out[i] = raw[i]! <= 0.0005 ? 0 : Math.max(0.08, Math.min(1, shaped))
   }
   return out
 }
@@ -59,6 +85,7 @@ export function PlayerWaveform({ audioUrl, currentTime, duration, onSeek, classN
   const [loading, setLoading] = useState(true)
   const [layout, setLayout] = useState({ w: 0, h: 0 })
   const [dragging, setDragging] = useState(false)
+  const [hoverRel, setHoverRel] = useState<number | null>(null)
 
   useEffect(() => {
     let cancelled = false
@@ -70,7 +97,7 @@ export function PlayerWaveform({ audioUrl, currentTime, duration, onSeek, classN
     const run = async () => {
       const ctx = new AudioContext()
       try {
-        const cacheKey = `${audioUrl}::${WAVEFORM_BAR_COUNT}`
+        const cacheKey = `${audioUrl}::v2-rms::${WAVEFORM_BAR_COUNT}`
         const cached = waveformSessionCache.get(cacheKey)
         if (cached) {
           setPeaks(cached)
@@ -83,8 +110,7 @@ export function PlayerWaveform({ audioUrl, currentTime, duration, onSeek, classN
         const arr = await res.arrayBuffer()
         const audioBuf = await ctx.decodeAudioData(arr.slice(0))
         if (cancelled) return
-        const barCount = WAVEFORM_BAR_COUNT
-        const nextPeaks = await extractPeaks(audioBuf, barCount, () => cancelled)
+        const nextPeaks = await extractPeaks(audioBuf, WAVEFORM_BAR_COUNT, () => cancelled)
         if (!nextPeaks || cancelled) return
         waveformSessionCache.set(cacheKey, nextPeaks)
         setPeaks(nextPeaks)
@@ -107,17 +133,14 @@ export function PlayerWaveform({ audioUrl, currentTime, duration, onSeek, classN
   useEffect(() => {
     const el = wrapRef.current
     if (!el) return
-    const ro = new ResizeObserver(() => {
-      const r = el.getBoundingClientRect()
-      const w = Math.floor(r.width)
-      const h = Math.floor(r.height)
+    const update = () => {
+      const w = Math.floor(el.clientWidth)
+      const h = Math.floor(el.clientHeight)
       setLayout((prev) => (prev.w === w && prev.h === h ? prev : { w, h }))
-    })
+    }
+    const ro = new ResizeObserver(update)
     ro.observe(el)
-    const r = el.getBoundingClientRect()
-    const w0 = Math.floor(r.width)
-    const h0 = Math.floor(r.height)
-    setLayout((prev) => (prev.w === w0 && prev.h === h0 ? prev : { w: w0, h: h0 }))
+    update()
     return () => ro.disconnect()
   }, [])
 
@@ -126,7 +149,6 @@ export function PlayerWaveform({ audioUrl, currentTime, duration, onSeek, classN
       const canvas = canvasRef.current
       const el = wrapRef.current
       if ((!canvas && !el) || duration <= 0) return
-      // Seek by visible waveform area to avoid offset from outer paddings.
       const rect = (canvas ?? el)!.getBoundingClientRect()
       const pct = rect.width > 0 ? (clientX - rect.left) / rect.width : 0
       const t = Math.max(0, Math.min(duration, pct * duration))
@@ -157,8 +179,6 @@ export function PlayerWaveform({ audioUrl, currentTime, duration, onSeek, classN
     const dpr = Math.min(2, window.devicePixelRatio || 1)
     canvas.width = Math.floor(w * dpr)
     canvas.height = Math.floor(h * dpr)
-    canvas.style.width = `${w}px`
-    canvas.style.height = `${h}px`
     const ctx = canvas.getContext('2d')
     if (!ctx) return
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
@@ -167,14 +187,14 @@ export function PlayerWaveform({ audioUrl, currentTime, duration, onSeek, classN
     const progress = duration > 0 ? Math.max(0, Math.min(1, currentTime / duration)) : 0
 
     if (!peaks || decodeError) {
-      ctx.fillStyle = 'rgba(129, 140, 248, 0.2)'
-      ctx.fillRect(0, h / 2 - 2, w, 4)
-      ctx.fillStyle = 'rgba(52, 211, 153, 0.85)'
-      ctx.fillRect(0, h / 2 - 2, w * progress, 4)
+      ctx.fillStyle = 'rgba(148, 163, 184, 0.22)'
+      ctx.fillRect(0, h / 2 - 1.5, w, 3)
+      ctx.fillStyle = '#38bdf8'
+      ctx.fillRect(0, h / 2 - 1.5, w * progress, 3)
       if (duration > 0) {
         const px = progress * w
-        ctx.strokeStyle = 'rgba(255,255,255,0.45)'
-        ctx.lineWidth = 1
+        ctx.strokeStyle = '#38bdf8'
+        ctx.lineWidth = 1.5
         ctx.beginPath()
         ctx.moveTo(px, 4)
         ctx.lineTo(px, h - 4)
@@ -183,33 +203,79 @@ export function PlayerWaveform({ audioUrl, currentTime, duration, onSeek, classN
       return
     }
 
-    const barCount = peaks.length
-    const barW = w / barCount
-    const gap = Math.min(1.2, Math.max(0.35, barW * 0.22))
-    const bw = Math.max(0.5, barW - gap)
+    const desiredStep = 3.25
+    const drawBars = Math.max(1, Math.floor(w / desiredStep))
+    const step = w / drawBars
+    const barW = Math.max(1.2, Math.min(2.4, step * 0.62))
     const midY = h / 2
-    const maxAmp = midY - 5
+    const maxAmp = Math.max(4, midY - 2)
 
-    for (let i = 0; i < barCount; i++) {
-      const x = i * barW + gap / 2
-      const amp = peaks[i]! * maxAmp
-      const t0 = i / barCount
-      const t1 = (i + 1) / barCount
-      const isPast = progress >= t1 || (progress > t0 && progress >= (t0 + t1) / 2)
-      ctx.fillStyle = isPast ? 'rgba(165, 243, 252, 0.9)' : 'rgba(129, 140, 248, 0.35)'
-      ctx.fillRect(x, midY - amp, bw, amp * 2)
+    // Градиент проигранной части в стиле тёмной DJ-студии (sky → indigo)
+    const playedGrad = ctx.createLinearGradient(0, midY - maxAmp, 0, midY + maxAmp)
+    playedGrad.addColorStop(0, '#38bdf8')
+    playedGrad.addColorStop(0.5, '#60a5fa')
+    playedGrad.addColorStop(1, '#818cf8')
+
+    const totalPeaks = peaks.length
+    for (let i = 0; i < drawBars; i++) {
+      const f0 = (i / drawBars) * totalPeaks
+      const f1 = ((i + 1) / drawBars) * totalPeaks
+      const b0 = Math.max(0, Math.min(totalPeaks - 1, Math.floor(f0)))
+      const b1 = Math.max(b0, Math.min(totalPeaks - 1, Math.ceil(f1) - 1))
+      let sum = 0
+      let maxV = 0
+      const cnt = b1 - b0 + 1
+      for (let b = b0; b <= b1; b++) {
+        const v = peaks[b]!
+        sum += v
+        if (v > maxV) maxV = v
+      }
+      const val = (sum / cnt) * 0.65 + maxV * 0.35
+      const amp = Math.max(1.5, val * maxAmp)
+      const x = i * step + (step - barW) / 2
+      const t = (i + 0.5) / drawBars
+      const isPast = t <= progress
+      const isHover = hoverRel != null && t > progress && t <= hoverRel
+
+      ctx.fillStyle = isPast
+        ? playedGrad
+        : isHover
+          ? 'rgba(56, 189, 248, 0.36)'
+          : 'rgba(148, 163, 184, 0.28)'
+
+      const y = midY - amp
+      const bh = amp * 2
+      if (ctx.roundRect) {
+        ctx.beginPath()
+        ctx.roundRect(x, y, barW, bh, 1)
+        ctx.fill()
+      } else {
+        ctx.fillRect(x, y, barW, bh)
+      }
     }
 
-    if (duration > 0) {
-      const px = progress * w
-      ctx.strokeStyle = 'rgba(255,255,255,0.55)'
+    // Hover preview hairline
+    if (hoverRel != null && duration > 0) {
+      const hx = hoverRel * w
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.32)'
       ctx.lineWidth = 1
       ctx.beginPath()
-      ctx.moveTo(px, 3)
-      ctx.lineTo(px, h - 3)
+      ctx.moveTo(hx, 3)
+      ctx.lineTo(hx, h - 3)
       ctx.stroke()
     }
-  }, [peaks, decodeError, currentTime, duration, layout.w, layout.h])
+
+    // Playhead hairline
+    if (duration > 0) {
+      const px = progress * w
+      ctx.strokeStyle = '#38bdf8'
+      ctx.lineWidth = 1.5
+      ctx.beginPath()
+      ctx.moveTo(px, 2)
+      ctx.lineTo(px, h - 2)
+      ctx.stroke()
+    }
+  }, [peaks, decodeError, currentTime, duration, layout.w, layout.h, hoverRel])
 
   useEffect(() => {
     draw()
@@ -225,6 +291,14 @@ export function PlayerWaveform({ audioUrl, currentTime, duration, onSeek, classN
         setDragging(true)
         seekFromClientX(e.clientX)
       }}
+      onPointerMove={(e) => {
+        const target = canvasRef.current ?? wrapRef.current
+        if (!target) return
+        const rect = target.getBoundingClientRect()
+        if (rect.width <= 0) return
+        setHoverRel(Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)))
+      }}
+      onPointerLeave={() => setHoverRel(null)}
       onPointerUp={(e) => {
         setDragging(false)
         try {
@@ -253,8 +327,16 @@ export function PlayerWaveform({ audioUrl, currentTime, duration, onSeek, classN
       }}
     >
       {loading ? (
-        <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center text-xs text-[rgb(var(--muted))]">
-          Загрузка…
+        <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center text-xs text-white/40">
+          Загрузка волны…
+        </div>
+      ) : null}
+      {hoverRel != null && duration > 0 && !loading ? (
+        <div
+          className="pointer-events-none absolute top-0.5 z-20 -translate-x-1/2 rounded bg-black/80 px-1.5 py-0.5 font-mono text-[10px] text-white/90 tabular-nums ring-1 ring-white/15"
+          style={{ left: `${Math.max(6, Math.min(94, hoverRel * 100))}%` }}
+        >
+          {formatDuration(hoverRel * duration)}
         </div>
       ) : null}
       <canvas

@@ -118,8 +118,49 @@ function keyToCamelot(key: string, scale: string): string | null {
   return `${n}${isMinor ? 'A' : 'B'}`
 }
 
+function unpackI16Segments(buf: ArrayBuffer): { mono: Float32Array; sampleRate: number; segments: { start: number; end: number }[] } | null {
+  if (buf.byteLength < 12) return null
+  const view = new DataView(buf)
+  const sampleRate = view.getUint32(0, true)
+  const segCount = view.getUint32(4, true)
+  const headerBytes = 8 + segCount * 4
+  if (segCount === 0 || segCount > 16 || buf.byteLength < headerBytes) return null
+  const segments: { start: number; end: number }[] = []
+  let offset = 0
+  for (let i = 0; i < segCount; i++) {
+    const len = view.getUint32(8 + i * 4, true)
+    segments.push({ start: offset, end: offset + len })
+    offset += len
+  }
+  const pcmBytes = buf.byteLength - headerBytes
+  const sampleCount = Math.min(offset, Math.floor(pcmBytes / 2))
+  if (sampleCount <= 0) return null
+  const mono = new Float32Array(sampleCount)
+  const inv = 1 / 32767
+  for (let i = 0; i < sampleCount; i++) {
+    mono[i] = view.getInt16(headerBytes + i * 2, true) * inv
+  }
+  return { mono, sampleRate, segments }
+}
+
 function analyzeMono(essentia: EssentiaInstance, req: WorkerAnalyzeRequest) {
-  const { mono, sampleRate, segments } = req
+  let mono: Float32Array
+  let sampleRate: number
+  let segments: { start: number; end: number }[]
+
+  if (req.pcmI16Buffer) {
+    const unpacked = unpackI16Segments(req.pcmI16Buffer)
+    if (!unpacked) {
+      return { bpm: null, camelotKey: null, segmentsAnalyzed: 0, decodedSeconds: 0 }
+    }
+    mono = unpacked.mono
+    sampleRate = unpacked.sampleRate
+    segments = unpacked.segments
+  } else {
+    mono = req.mono ?? new Float32Array(0)
+    sampleRate = req.sampleRate
+    segments = req.segments
+  }
   let bestBpm: string | null = null
   let bestBpmConfidence = -1
   let bestCamelotKey: string | null = null
@@ -136,19 +177,21 @@ function analyzeMono(essentia: EssentiaInstance, req: WorkerAnalyzeRequest) {
     let rhythm: RhythmResult | null = null
     let keyRes: KeyResult | null = null
     try {
-      rhythm = essentia.RhythmExtractor2013(signalVec, 208, 'multifeature', 40)
-      const rawBpmNum = typeof rhythm?.bpm === 'number' ? rhythm.bpm : Number(rhythm?.bpm)
-      const rawBpm = Number.isFinite(rawBpmNum) && rawBpmNum > 0 ? rawBpmNum : null
-      const confidenceNum = Number(rhythm?.confidence ?? 0)
-      const confidence = Number.isFinite(confidenceNum) ? confidenceNum : 0
+      if (!req.skipBpm) {
+        rhythm = essentia.RhythmExtractor2013(signalVec, 208, 'multifeature', 40)
+        const rawBpmNum = typeof rhythm?.bpm === 'number' ? rhythm.bpm : Number(rhythm?.bpm)
+        const rawBpm = Number.isFinite(rawBpmNum) && rawBpmNum > 0 ? rawBpmNum : null
+        const confidenceNum = Number(rhythm?.confidence ?? 0)
+        const confidence = Number.isFinite(confidenceNum) ? confidenceNum : 0
 
-      // RhythmExtractor2013 в текущей сборке essentia.js ведёт себя как «в предположении 44100 Hz».
-      const adjustedBpm = rawBpm != null ? rawBpm * ((sampleRate > 0 ? sampleRate : 44100) / 44100) : null
-      const bpm =
-        adjustedBpm != null && Number.isFinite(adjustedBpm) && adjustedBpm > 0 ? `${Math.round(adjustedBpm)}` : null
-      if (bpm != null && confidence >= bestBpmConfidence) {
-        bestBpmConfidence = confidence
-        bestBpm = bpm
+        // RhythmExtractor2013 в текущей сборке essentia.js ведёт себя как «в предположении 44100 Hz».
+        const adjustedBpm = rawBpm != null ? rawBpm * ((sampleRate > 0 ? sampleRate : 44100) / 44100) : null
+        const bpm =
+          adjustedBpm != null && Number.isFinite(adjustedBpm) && adjustedBpm > 0 ? `${Math.round(adjustedBpm)}` : null
+        if (bpm != null && confidence >= bestBpmConfidence) {
+          bestBpmConfidence = confidence
+          bestBpm = bpm
+        }
       }
 
       keyRes = essentia.KeyExtractor(signalVec, true, 4096, 4096, 12, 3500, 60, 25, 0.2, 'bgate', sampleRate)

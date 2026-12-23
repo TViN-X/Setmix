@@ -2,11 +2,14 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   createPlaylistId,
   deletePlaylist as deletePlaylistBackend,
+  listPlaylistFolders,
   listPlaylists,
   normalizePlaylistName,
   savePlaylist as savePlaylistBackend,
+  savePlaylistFolders,
   uniqueCopyName,
   type Playlist,
+  type PlaylistFolder,
   type PlaylistTrack,
 } from './playlists'
 
@@ -14,13 +17,34 @@ function sortPlaylists(list: Playlist[]) {
   return [...list].sort((a, b) => b.updatedAt - a.updatedAt || a.name.localeCompare(b.name, 'ru'))
 }
 
+function sortFolders(list: PlaylistFolder[]) {
+  return [...list].sort((a, b) => a.name.localeCompare(b.name, 'ru'))
+}
+
+function isDescendantFolder(
+  folders: PlaylistFolder[],
+  candidateId: string,
+  ancestorId: string,
+): boolean {
+  let current: string | null | undefined = candidateId
+  const visited = new Set<string>()
+  while (current) {
+    if (current === ancestorId) return true
+    if (visited.has(current)) return false
+    visited.add(current)
+    const found = folders.find((f) => f.id === current)
+    current = found?.parentId ?? null
+  }
+  return false
+}
+
 /**
- * Библиотека сохранённых сетов: загрузка при старте, создание, перезапись,
- * переименование, дублирование и удаление. Все изменения уходят в backend
- * (JSON-файлы в папке данных приложения), локальный список — его зеркало.
+ * Библиотека сохранённых сетов и папок: загрузка при старте, создание,
+ * перезапись, переименование, дублирование, перемещение и удаление.
  */
 export function usePlaylists() {
   const [playlists, setPlaylists] = useState<Playlist[]>([])
+  const [folders, setFolders] = useState<PlaylistFolder[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [creating, setCreating] = useState(false)
@@ -29,6 +53,8 @@ export function usePlaylists() {
   const mountedRef = useRef(true)
   const playlistsRef = useRef<Playlist[]>([])
   playlistsRef.current = playlists
+  const foldersRef = useRef<PlaylistFolder[]>([])
+  foldersRef.current = folders
 
   useEffect(() => {
     mountedRef.current = true
@@ -40,9 +66,13 @@ export function usePlaylists() {
   const refresh = useCallback(async () => {
     setLoading(true)
     try {
-      const loaded = await listPlaylists()
+      const [loaded, loadedFolders] = await Promise.all([
+        listPlaylists(),
+        listPlaylistFolders().catch(() => [] as PlaylistFolder[]),
+      ])
       if (!mountedRef.current) return
       setPlaylists(sortPlaylists(loaded))
+      setFolders(sortFolders(loadedFolders))
       setError(null)
     } catch (e) {
       if (mountedRef.current) setError(String(e))
@@ -59,13 +89,14 @@ export function usePlaylists() {
     setPlaylists((cur) => sortPlaylists([saved, ...cur.filter((p) => p.id !== saved.id)]))
   }, [])
 
-  /** Создать новый сет из переданного снимка треков. Возвращает сохранённый вариант. */
+  /** Создать новый сет из переданного снимка треков. */
   const saveNew = useCallback(
-    async (name: string, tracks: PlaylistTrack[]) => {
+    async (name: string, tracks: PlaylistTrack[], folderId: string | null = null) => {
       const now = Date.now()
       const draft: Playlist = {
         id: createPlaylistId(),
         name: normalizePlaylistName(name),
+        folderId: folderId ?? null,
         createdAt: now,
         updatedAt: now,
         tracks,
@@ -82,7 +113,7 @@ export function usePlaylists() {
     [upsert],
   )
 
-  /** Записать новые треки в существующий сет (id, имя и createdAt сохраняются). */
+  /** Записать новые треки в существующий сет (id, имя, папка и createdAt сохраняются). */
   const saveExisting = useCallback(
     async (playlist: Playlist, tracks: PlaylistTrack[]) => {
       setSavingId(playlist.id)
@@ -112,6 +143,50 @@ export function usePlaylists() {
     [upsert],
   )
 
+  /** Переместить сет в указанную папку (или в корень, если folderId === null). */
+  const movePlaylistToFolder = useCallback(
+    async (playlistId: string, folderId: string | null) => {
+      const existing = playlistsRef.current.find((p) => p.id === playlistId)
+      if (!existing) return null
+      const nextFolderId = folderId ?? null
+      if ((existing.folderId ?? null) === nextFolderId) return existing
+      setSavingId(playlistId)
+      try {
+        const saved = await savePlaylistBackend({ ...existing, folderId: nextFolderId })
+        upsert(saved)
+        return saved
+      } finally {
+        setSavingId(null)
+      }
+    },
+    [upsert],
+  )
+
+  /** Добавить треки в существующий сет (пропуская уже существующие пути). */
+  const appendTracksToPlaylist = useCallback(
+    async (playlistId: string, tracks: PlaylistTrack[]) => {
+      const existing = playlistsRef.current.find((p) => p.id === playlistId)
+      if (!existing) return null
+      const existingPaths = new Set(existing.tracks.map((t) => t.inputPath))
+      const toAdd = tracks.filter((t) => !existingPaths.has(t.inputPath))
+      if (toAdd.length === 0) {
+        return { saved: existing, addedCount: 0 }
+      }
+      setSavingId(playlistId)
+      try {
+        const saved = await savePlaylistBackend({
+          ...existing,
+          tracks: [...existing.tracks, ...toAdd],
+        })
+        upsert(saved)
+        return { saved, addedCount: toAdd.length }
+      } finally {
+        setSavingId(null)
+      }
+    },
+    [upsert],
+  )
+
   /** Удалить сет из библиотеки. Файлы треков на диске не трогаются. */
   const remove = useCallback(async (id: string) => {
     setDeletingId(id)
@@ -123,13 +198,14 @@ export function usePlaylists() {
     }
   }, [])
 
-  /** Создать копию сета с названием «… (копия)». */
+  /** Создать копию сета с названием «… (копия)» в той же папке. */
   const duplicate = useCallback(
     async (playlist: Playlist) => {
       const now = Date.now()
       const draft: Playlist = {
         id: createPlaylistId(),
         name: uniqueCopyName(playlist.name, playlistsRef.current),
+        folderId: playlist.folderId ?? null,
         createdAt: now,
         updatedAt: now,
         tracks: playlist.tracks.map((t) => ({ ...t })),
@@ -146,8 +222,67 @@ export function usePlaylists() {
     [upsert],
   )
 
+  // ---- операции с папками ----
+
+  const createFolder = useCallback(async (name: string, parentId: string | null = null) => {
+    const clean = normalizePlaylistName(name)
+    if (!clean) return null
+    const nextFolder: PlaylistFolder = {
+      id: createPlaylistId(),
+      name: clean,
+      parentId: parentId ?? null,
+      createdAt: Date.now(),
+    }
+    const next = sortFolders([...foldersRef.current, nextFolder])
+    const saved = await savePlaylistFolders(next)
+    const sorted = sortFolders(saved)
+    foldersRef.current = sorted
+    if (mountedRef.current) setFolders(sorted)
+    return nextFolder
+  }, [])
+
+  const renameFolder = useCallback(async (id: string, name: string) => {
+    const clean = normalizePlaylistName(name)
+    if (!clean) return
+    const next = foldersRef.current.map((f) => (f.id === id ? { ...f, name: clean } : f))
+    const saved = await savePlaylistFolders(next)
+    if (mountedRef.current) setFolders(sortFolders(saved))
+  }, [])
+
+  const deleteFolder = useCallback(
+    async (id: string) => {
+      const target = foldersRef.current.find((f) => f.id === id)
+      if (!target) return
+      const reparentTo = target.parentId ?? null
+      const nextFolders = foldersRef.current
+        .filter((f) => f.id !== id)
+        .map((f) => (f.parentId === id ? { ...f, parentId: reparentTo } : f))
+      const savedFolders = await savePlaylistFolders(nextFolders)
+      if (mountedRef.current) setFolders(sortFolders(savedFolders))
+
+      const affectedPlaylists = playlistsRef.current.filter((p) => (p.folderId ?? null) === id)
+      for (const pl of affectedPlaylists) {
+        const saved = await savePlaylistBackend({ ...pl, folderId: reparentTo })
+        if (mountedRef.current) upsert(saved)
+      }
+    },
+    [upsert],
+  )
+
+  const moveFolder = useCallback(async (folderId: string, targetParentId: string | null) => {
+    const folder = foldersRef.current.find((f) => f.id === folderId)
+    if (!folder) return
+    const nextParent = targetParentId ?? null
+    if ((folder.parentId ?? null) === nextParent) return
+    if (nextParent && isDescendantFolder(foldersRef.current, nextParent, folderId)) return
+    const next = foldersRef.current.map((f) => (f.id === folderId ? { ...f, parentId: nextParent } : f))
+    const saved = await savePlaylistFolders(next)
+    if (mountedRef.current) setFolders(sortFolders(saved))
+  }, [])
+
   return {
     playlists,
+    folders,
     loading,
     error,
     creating,
@@ -159,5 +294,11 @@ export function usePlaylists() {
     rename,
     remove,
     duplicate,
+    movePlaylistToFolder,
+    appendTracksToPlaylist,
+    createFolder,
+    renameFolder,
+    deleteFolder,
+    moveFolder,
   }
 }

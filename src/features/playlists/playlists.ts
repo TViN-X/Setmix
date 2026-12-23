@@ -21,9 +21,18 @@ export interface PlaylistTrack {
 export interface Playlist {
   id: string
   name: string
+  folderId?: string | null
   createdAt: number
   updatedAt: number
   tracks: PlaylistTrack[]
+}
+
+/** Папка в дереве библиотеки сетов. */
+export interface PlaylistFolder {
+  id: string
+  name: string
+  parentId?: string | null
+  createdAt: number
 }
 
 export const MAX_PLAYLIST_NAME_LENGTH = 80
@@ -265,6 +274,14 @@ export async function savePlaylist(playlist: Playlist) {
 
 export async function deletePlaylist(id: string) {
   return invoke<boolean>('delete_playlist', { id })
+}
+
+export async function listPlaylistFolders() {
+  return invoke<PlaylistFolder[]>('list_playlist_folders')
+}
+
+export async function savePlaylistFolders(folders: PlaylistFolder[]) {
+  return invoke<PlaylistFolder[]>('save_playlist_folders', { folders })
 }
 
 /** Разрешает плееру/анализу доступ к файлам сета. Возвращает пути, которых нет на диске. */

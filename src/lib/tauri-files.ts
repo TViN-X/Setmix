@@ -19,6 +19,22 @@ export async function getFileInfos(paths: string[]) {
   return invoke<FileInfo[]>('get_file_infos', { paths })
 }
 
+export interface DroppedFolderNode {
+  name: string
+  path: string
+  audioFiles: string[]
+  subfolders: DroppedFolderNode[]
+}
+
+export interface DroppedScanResult {
+  audioFiles: string[]
+  folders: DroppedFolderNode[]
+}
+
+export async function scanDroppedPaths(paths: string[]) {
+  return invoke<DroppedScanResult>('scan_dropped_paths', { paths })
+}
+
 /** Как getFileInfos, но молча пропускает отсутствующие/нечитаемые файлы (для загрузки сохранённых сетов). */
 export async function getFileInfosEnriched(paths: string[]) {
   return invoke<FileInfo[]>('get_file_infos_enriched', { paths })

@@ -27,8 +27,16 @@ export async function getTrackAnalysis(path: string): Promise<TrackAnalysis | nu
   return invoke<TrackAnalysis | null>('get_track_analysis', { path })
 }
 
-export async function analyzeTrack(path: string, bpmHint?: number | null): Promise<TrackAnalysis> {
-  return invoke<TrackAnalysis>('analyze_track', { path, bpmHint: bpmHint ?? null })
+export async function analyzeTrack(
+  path: string,
+  bpmHint?: number | null,
+  force?: boolean,
+): Promise<TrackAnalysis> {
+  return invoke<TrackAnalysis>('analyze_track', {
+    path,
+    bpmHint: bpmHint ?? null,
+    force: force ?? false,
+  })
 }
 
 export async function saveTrackAnalysis(analysis: TrackAnalysis): Promise<TrackAnalysis> {

@@ -11,6 +11,7 @@ mod probe;
 mod splash;
 mod tags;
 mod tasks;
+mod updater;
 mod usb_export;
 
 use tauri::Manager;
@@ -28,6 +29,7 @@ fn main() {
       usb_export::cancel_usb_export,
       probe::get_file_infos,
       probe::get_file_infos_enriched,
+      probe::scan_dropped_paths,
       probe::analyze_files,
       covers::get_track_cover,
       ffmpeg::ensure_ffmpeg,
@@ -40,10 +42,16 @@ fn main() {
       playlists::list_playlists,
       playlists::save_playlist,
       playlists::delete_playlist,
+      playlists::list_playlist_folders,
+      playlists::save_playlist_folders,
       playlists::grant_playlist_assets,
       analysis::get_track_analysis,
       analysis::analyze_track,
-      analysis::save_track_analysis
+      analysis::save_track_analysis,
+      analysis::take_key_segments,
+      updater::check_github_update,
+      updater::download_and_open_update,
+      updater::open_external_url
     ])
     .setup(|app| {
       // Make sure we never show an empty main window before frontend is ready.

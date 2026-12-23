@@ -15,9 +15,13 @@ export interface WorkerAnalyzeRequest {
   type: 'analyze'
   id: number
   /** Моно-сигнал (усреднение всех каналов). Буфер передаётся через transfer. */
-  mono: Float32Array
+  mono?: Float32Array
+  /** Бинарный буфер от Rust `take_key_segments`: [u32 sr][u32 count][u32 lens...][i16 samples...] */
+  pcmI16Buffer?: ArrayBuffer
   sampleRate: number
   segments: AnalysisSegment[]
+  /** Пропустить RhythmExtractor2013 (когда BPM уже считается на стороне Rust). */
+  skipBpm?: boolean
 }
 
 export interface WorkerAnalyzeResult {

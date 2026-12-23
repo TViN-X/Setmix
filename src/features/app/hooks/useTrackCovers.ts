@@ -2,17 +2,19 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { getTrackCover } from '../../../lib/tauri-covers'
 
 /** Сколько обложек запрашивается у backend одновременно. */
-const COVER_CONCURRENCY = 3
+const COVER_CONCURRENCY = 10
+
+/** Глобальный кэш обложек на время сессии (мгновенный показ при переключении сетов/папок). */
+const coverSessionCache = new Map<string, string | null>()
 
 /**
  * Обложки альбомов для набора треков (ключ — путь к файлу).
- * Загружаются лениво, небольшими порциями, один раз на путь; отсутствие
- * обложки тоже запоминается, чтобы не дёргать backend повторно.
+ * Загружаются параллельно, с кэшем на сессию; отсутствие обложки тоже
+ * запоминается, чтобы не дёргать backend повторно.
  */
 export function useTrackCovers(paths: string[], revisions: Record<string, number> = {}): Record<string, string | null> {
   const pathsKey = useMemo(() => Array.from(new Set(paths.filter(Boolean))).sort().join('\n'), [paths])
   const [covers, setCovers] = useState<Record<string, string | null>>({})
-  const knownRef = useRef(new Set<string>())
   const inFlightRef = useRef(new Set<string>())
   const queueRef = useRef<string[]>([])
   const activeRef = useRef(0)
@@ -28,37 +30,70 @@ export function useTrackCovers(paths: string[], revisions: Record<string, number
   }, [])
 
   useEffect(() => {
-    const wanted = new Set(pathsKey ? pathsKey.split('\n') : [])
+    const wantedList = pathsKey ? pathsKey.split('\n') : []
+    const wanted = new Set(wantedList)
     wantedRef.current = wanted
 
-    // Забываем пути, которых больше нет в таблице (иначе кеш растёт бесконечно).
-    for (const key of Array.from(knownRef.current)) {
-      if (!wanted.has(key)) knownRef.current.delete(key)
+    // После сохранения обложки сбрасываем кэш только для этого пути.
+    for (const [p, generation] of Object.entries(revisions)) {
+      if (seenRevisionsRef.current[p] === generation) continue
+      seenRevisionsRef.current[p] = generation
+      coverSessionCache.delete(p)
     }
-    for (const key of Array.from(inFlightRef.current)) {
-      if (!wanted.has(key)) inFlightRef.current.delete(key)
+
+    // Мгновенно подставляем уже закэшированные обложки.
+    const immediate: Record<string, string | null> = {}
+    let hasImmediate = false
+    for (const p of wantedList) {
+      if (coverSessionCache.has(p)) {
+        immediate[p] = coverSessionCache.get(p) ?? null
+        hasImmediate = true
+      }
     }
+    if (hasImmediate) {
+      setCovers((prev) => {
+        let changed = false
+        for (const [k, v] of Object.entries(immediate)) {
+          if (prev[k] !== v) {
+            changed = true
+            break
+          }
+        }
+        return changed ? { ...prev, ...immediate } : prev
+      })
+    }
+
     queueRef.current = queueRef.current.filter((p) => wanted.has(p))
     const queuedNow = new Set(queueRef.current)
 
-    // После сохранения обложки забываем только этот путь, не сбрасывая чужие загрузки.
-    for (const [p, generation] of Object.entries(revisions)) {
-      if (seenRevisionsRef.current[p] === generation || !wanted.has(p)) continue
-      knownRef.current.delete(p)
-    }
-    for (const [p, generation] of Object.entries(revisions)) {
-      if (wanted.has(p)) seenRevisionsRef.current[p] = generation
+    for (const p of wantedList) {
+      if (coverSessionCache.has(p) || inFlightRef.current.has(p) || queuedNow.has(p)) continue
+      queueRef.current.push(p)
     }
 
-    for (const p of wanted) {
-      if (knownRef.current.has(p) || inFlightRef.current.has(p) || queuedNow.has(p)) continue
-      queueRef.current.push(p)
+    let pendingBatch: Record<string, string | null> = {}
+    let flushScheduled = false
+
+    const flush = () => {
+      flushScheduled = false
+      if (!mountedRef.current) return
+      const keys = Object.keys(pendingBatch)
+      if (keys.length === 0) return
+      const batch = pendingBatch
+      pendingBatch = {}
+      setCovers((prev) => ({ ...prev, ...batch }))
+    }
+
+    const scheduleFlush = () => {
+      if (flushScheduled) return
+      flushScheduled = true
+      queueMicrotask(flush)
     }
 
     function pump() {
       while (activeRef.current < COVER_CONCURRENCY && queueRef.current.length > 0) {
         const p = queueRef.current.shift()!
-        if (!wantedRef.current.has(p) || knownRef.current.has(p) || inFlightRef.current.has(p)) continue
+        if (!wantedRef.current.has(p) || coverSessionCache.has(p) || inFlightRef.current.has(p)) continue
         inFlightRef.current.add(p)
         activeRef.current += 1
         void getTrackCover(p)
@@ -69,19 +104,10 @@ export function useTrackCovers(paths: string[], revisions: Record<string, number
           })
           .then((cover) => {
             inFlightRef.current.delete(p)
+            coverSessionCache.set(p, cover)
             if (!wantedRef.current.has(p)) return
-            // Отсутствие обложки/ошибку тоже запоминаем, чтобы не зацикливаться.
-            knownRef.current.add(p)
-            if (mountedRef.current) {
-              setCovers((prev) => {
-                const next: Record<string, string | null> = {}
-                for (const key of wantedRef.current) {
-                  if (key in prev) next[key] = prev[key]
-                }
-                next[p] = cover
-                return next
-              })
-            }
+            pendingBatch[p] = cover
+            scheduleFlush()
           })
           .finally(() => {
             activeRef.current -= 1
@@ -97,6 +123,7 @@ export function useTrackCovers(paths: string[], revisions: Record<string, number
     const out: Record<string, string | null> = {}
     for (const p of pathsKey ? pathsKey.split('\n') : []) {
       if (p in covers) out[p] = covers[p]
+      else if (coverSessionCache.has(p)) out[p] = coverSessionCache.get(p) ?? null
     }
     return out
   }, [covers, pathsKey])

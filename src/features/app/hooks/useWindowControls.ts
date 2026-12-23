@@ -43,6 +43,9 @@ export function useWindowControls() {
 
     function onMouseDown(e: MouseEvent) {
       if (e.button !== 0) return
+      const el = e.target as HTMLElement | null
+      // Перетаскивать окно можно только за верхнюю шапку с data-window-drag-region
+      if (!el?.closest('[data-window-drag-region]')) return
       if (isInteractiveTarget(e.target)) return
       windowDragStartRef.current = { x: e.clientX, y: e.clientY }
     }

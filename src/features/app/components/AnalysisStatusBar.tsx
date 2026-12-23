@@ -1,5 +1,6 @@
 import { LoaderCircle, Sparkles, X } from 'lucide-react'
 import { AppProgress } from '../../../components/ui/progress'
+import { useI18n } from '../../../lib/i18n'
 
 type AnalysisStatusBarProps = {
   analysisProgressCurrent: number
@@ -23,6 +24,7 @@ export function AnalysisStatusBar({
   analysisError,
   onCancel,
 }: AnalysisStatusBarProps) {
+  const { tr } = useI18n()
   const pct =
     analysisProgressTotal > 0
       ? Math.max(0, Math.min(100, (analysisProgressCurrent / analysisProgressTotal) * 100))
@@ -40,7 +42,7 @@ export function AnalysisStatusBar({
         <div className="min-w-0 flex-1">
           <div className="flex items-baseline justify-between gap-3">
             <div className="truncate text-xs font-semibold text-[rgb(var(--fg))]">
-              Анализ треков
+              {tr('Анализ треков', 'Analyzing tracks')}
               <span className="ml-1.5 font-mono text-[11px] font-normal text-[rgb(var(--muted))]">
                 {analysisProgressCurrent}/{analysisProgressTotal}
               </span>
@@ -56,16 +58,16 @@ export function AnalysisStatusBar({
           </div>
         </div>
         <div className="min-w-0 max-w-[38%] truncate text-xs text-[rgb(var(--muted))]" title={analysisCurrentFileName}>
-          {analysisCurrentFileName || 'Подготовка списка файлов…'}
+          {analysisCurrentFileName || tr('Подготовка списка файлов…', 'Preparing file list…')}
         </div>
         <button
           type="button"
           className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-[rgb(var(--danger))]/45 bg-[rgb(var(--danger))]/10 px-2 text-xs text-[rgb(var(--danger))] hover:bg-[rgb(var(--danger))]/20"
           onClick={onCancel}
-          title="Отменить анализ после текущей операции"
+          title={tr('Отменить анализ после текущей операции', 'Cancel analysis after current track')}
         >
           <X className="h-3.5 w-3.5" />
-          Отменить
+          {tr('Отменить', 'Cancel')}
         </button>
       </div>
       {analysisError ? (

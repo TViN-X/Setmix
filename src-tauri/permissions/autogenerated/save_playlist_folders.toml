@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-save-playlist-folders"
+description = "Enables the save_playlist_folders command without any pre-configured scope."
+commands.allow = ["save_playlist_folders"]
+
+[[permission]]
+identifier = "deny-save-playlist-folders"
+description = "Denies the save_playlist_folders command without any pre-configured scope."
+commands.deny = ["save_playlist_folders"]

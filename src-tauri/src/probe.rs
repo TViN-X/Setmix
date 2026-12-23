@@ -338,11 +338,99 @@ fn allow_asset_access(app: &AppHandle, paths: &[String]) {
   }
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DroppedFolderNode {
+  pub name: String,
+  pub path: String,
+  pub audio_files: Vec<String>,
+  pub subfolders: Vec<DroppedFolderNode>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DroppedScanResult {
+  pub audio_files: Vec<String>,
+  pub folders: Vec<DroppedFolderNode>,
+}
+
+fn is_supported_audio_file(path: &Path) -> bool {
+  let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+    return false;
+  };
+  matches!(
+    ext.to_ascii_lowercase().as_str(),
+    "mp3" | "flac" | "wav" | "aac" | "m4a" | "ogg" | "opus" | "aiff" | "aif" | "wma" | "alac" | "webm"
+  )
+}
+
+fn scan_folder(dir: &Path, depth: usize) -> Option<DroppedFolderNode> {
+  if depth > 16 || !dir.is_dir() {
+    return None;
+  }
+  let entries = std::fs::read_dir(dir).ok()?;
+  let mut audio_files: Vec<String> = Vec::new();
+  let mut subfolders: Vec<DroppedFolderNode> = Vec::new();
+  for entry in entries.flatten() {
+    let p = entry.path();
+    if p.is_dir() {
+      if let Some(sub) = scan_folder(&p, depth + 1) {
+        subfolders.push(sub);
+      }
+    } else if p.is_file() && is_supported_audio_file(&p) {
+      audio_files.push(p.to_string_lossy().into_owned());
+    }
+  }
+  audio_files.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()));
+  subfolders.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+  if audio_files.is_empty() && subfolders.is_empty() {
+    return None;
+  }
+  let name = dir
+    .file_name()
+    .and_then(|s| s.to_str())
+    .unwrap_or("Папка")
+    .to_string();
+  Some(DroppedFolderNode {
+    name,
+    path: dir.to_string_lossy().into_owned(),
+    audio_files,
+    subfolders,
+  })
+}
+
+/// Разбирает пути, перетащенные из ОС: разделяет отдельные аудиофайлы
+/// и рекурсивно сканирует папки (с подпапками) для таблицы и библиотеки.
+#[tauri::command]
+pub fn scan_dropped_paths(paths: Vec<String>) -> Result<DroppedScanResult, String> {
+  let mut audio_files: Vec<String> = Vec::new();
+  let mut folders: Vec<DroppedFolderNode> = Vec::new();
+  for raw in paths {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+      continue;
+    }
+    let p = PathBuf::from(trimmed);
+    if p.is_dir() {
+      if let Some(node) = scan_folder(&p, 0) {
+        folders.push(node);
+      }
+    } else if p.is_file() && is_supported_audio_file(&p) {
+      audio_files.push(p.to_string_lossy().into_owned());
+    }
+  }
+  Ok(DroppedScanResult { audio_files, folders })
+}
+
 #[tauri::command]
 pub fn get_file_infos(app: AppHandle, paths: Vec<String>) -> Result<Vec<FileInfo>, String> {
   let ffprobe_bin = crate::ffmpeg::resolve_binary(&app, "ffprobe")?;
-  allow_asset_access(&app, &paths);
-  paths
+  let file_paths: Vec<String> = paths
+    .into_iter()
+    .filter(|p| !Path::new(p).is_dir())
+    .collect();
+  allow_asset_access(&app, &file_paths);
+  file_paths
     .into_par_iter()
     .map(|p| -> Result<FileInfo, String> {
       let path = PathBuf::from(&p);

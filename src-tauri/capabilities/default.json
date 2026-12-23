@@ -20,6 +20,7 @@
     "dialog:allow-open",
     "allow-get-file-infos",
     "allow-get-file-infos-enriched",
+    "allow-scan-dropped-paths",
     "allow-get-file-tags",
     "allow-set-file-tags",
     "allow-start-convert",
@@ -37,11 +38,17 @@
     "allow-list-playlists",
     "allow-save-playlist",
     "allow-delete-playlist",
+    "allow-list-playlist-folders",
+    "allow-save-playlist-folders",
     "allow-grant-playlist-assets",
     "allow-get-track-cover",
     "allow-get-track-analysis",
     "allow-analyze-track",
-    "allow-save-track-analysis"
+    "allow-save-track-analysis",
+    "allow-take-key-segments",
+    "allow-check-github-update",
+    "allow-download-and-open-update",
+    "allow-open-external-url"
   ]
 }
 
