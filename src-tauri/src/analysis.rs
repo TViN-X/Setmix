@@ -204,8 +204,6 @@ fn decode_mono(ffmpeg_bin: &Path, path: &Path) -> Result<Vec<f32>, String> {
     const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
     cmd.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
   }
-  #[cfg(not(windows))]
-  apply_no_window(&mut cmd);
   cmd
     .args(["-v", "error", "-i"])
     .arg(path)

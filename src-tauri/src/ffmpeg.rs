@@ -55,6 +55,7 @@ pub fn acquire_conversion_permit() -> ConversionPermitGuard {
   ConversionPermitGuard
 }
 
+#[allow(unused_variables)]
 pub fn apply_no_window(cmd: &mut Command) {
   #[cfg(windows)]
   {
