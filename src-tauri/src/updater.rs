@@ -1,5 +1,6 @@
 //! Проверка и загрузка обновлений Setmix из GitHub Releases.
 
+#[cfg(target_os = "windows")]
 use crate::ffmpeg::apply_no_window;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
@@ -152,7 +153,6 @@ fn open_path_or_url(target: &str) -> Result<(), String> {
   }
   #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
   {
-    let _ = apply_no_window;
     Command::new("xdg-open")
       .arg(target)
       .spawn()
