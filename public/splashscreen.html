@@ -1,0 +1,302 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <title>Setmix</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body {
+      width: 100%; height: 100%;
+      overflow: hidden;
+      background: linear-gradient(160deg, #0a0f1b, #11182b);
+      color: #dbe7ff;
+      font-family: Inter, 'Segoe UI', Arial, sans-serif;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    body {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 32px 28px 28px;
+    }
+    .drag-region {
+      position: fixed; inset: 0; bottom: auto; height: 40px;
+      -webkit-app-region: drag;
+    }
+    .hero {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+    }
+    .logo-wrap {
+      position: relative;
+      width: 156px;
+      height: 156px;
+      display: grid;
+      place-items: center;
+      border-radius: 32%;
+    }
+    .logo-wrap::before {
+      content: "";
+      position: absolute;
+      inset: -14px;
+      border-radius: inherit;
+      background:
+        conic-gradient(
+          from 180deg,
+          rgba(79, 209, 255, 0.0),
+          rgba(79, 209, 255, 0.75),
+          rgba(124, 131, 255, 0.70),
+          rgba(236, 72, 153, 0.55),
+          rgba(79, 209, 255, 0.0)
+        );
+      filter: blur(6px);
+      opacity: 0.34;
+      animation: logo-shimmer 2.6s ease-in-out infinite;
+      pointer-events: none;
+    }
+    .logo-wrap::after {
+      content: "";
+      position: absolute;
+      inset: -3px;
+      border-radius: inherit;
+      background: radial-gradient(circle at 50% 35%, rgba(255,255,255,0.14), transparent 56%);
+      opacity: 0.28;
+      animation: logo-pulse 2.4s ease-in-out infinite;
+      pointer-events: none;
+    }
+    .logo {
+      width: 142px;
+      height: 142px;
+      border-radius: 28%;
+      filter: drop-shadow(0 4px 24px rgba(99,102,241,0.25));
+    }
+    @keyframes logo-shimmer {
+      0%, 100% { transform: scale(0.992); opacity: 0.26; }
+      50% { transform: scale(1.018); opacity: 0.46; }
+    }
+    @keyframes logo-pulse {
+      0%, 100% { transform: scale(0.992); opacity: 0.22; }
+      50% { transform: scale(1.01); opacity: 0.40; }
+    }
+    .tagline {
+      font-size: 13px;
+      color: rgba(219,231,255,0.62);
+      margin-top: -6px;
+    }
+    .title {
+      font-size: 28px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      background: linear-gradient(135deg, #e0e7ff 0%, #7c83ff 100%);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+    .version {
+      font-size: 12px;
+      color: rgba(219,231,255,0.4);
+      margin-top: -10px;
+    }
+    .bottom {
+      width: 100%;
+    }
+    .sub {
+      font-size: 13px;
+      color: rgba(219,231,255,0.72);
+      margin-bottom: 10px;
+    }
+    .bar {
+      height: 5px;
+      border-radius: 999px;
+      background: rgba(255,255,255,0.10);
+      overflow: hidden;
+    }
+    .bar-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: inherit;
+      background: linear-gradient(90deg, #4fd1ff, #7c83ff);
+      transition: width 200ms ease;
+    }
+    .row {
+      margin-top: 8px;
+      display: flex;
+      justify-content: space-between;
+      font-size: 11px;
+      color: rgba(219,231,255,0.5);
+    }
+    .error {
+      margin-top: 14px;
+    }
+    .error-text {
+      margin-bottom: 10px;
+      color: #ff6b7a;
+      font-size: 12px;
+      line-height: 1.4;
+    }
+    .retry {
+      width: 100%;
+      padding: 10px 12px;
+      border-radius: 10px;
+      border: 1px solid rgba(129,140,248,0.45);
+      background: rgba(99,102,241,0.12);
+      color: rgba(219,231,255,0.95);
+      cursor: pointer;
+      font-weight: 600;
+      font-size: 13px;
+      transition: background 120ms ease;
+    }
+    .retry:hover { background: rgba(99,102,241,0.25); }
+    .splash-close {
+      position: fixed;
+      top: 10px;
+      right: 10px;
+      z-index: 20;
+      width: 36px;
+      height: 36px;
+      border-radius: 10px;
+      border: 1px solid rgba(129,140,248,0.4);
+      background: rgba(10,14,25,0.9);
+      color: rgba(219,231,255,0.92);
+      font-size: 24px;
+      line-height: 1;
+      cursor: pointer;
+      -webkit-app-region: no-drag;
+      display: grid;
+      place-items: center;
+      padding: 0;
+      transition: background 120ms ease, border-color 120ms ease;
+    }
+    .splash-close:hover {
+      background: rgba(99,102,241,0.22);
+      border-color: rgba(129,140,248,0.65);
+    }
+  </style>
+</head>
+<body>
+  <button type="button" class="splash-close" id="splash-close" title="Закрыть" aria-label="Закрыть">×</button>
+  <div class="drag-region" data-tauri-drag-region></div>
+
+  <div class="hero">
+    <div class="logo-wrap" aria-hidden="true">
+      <img class="logo" src="/app-icon.png" alt="" draggable="false" />
+    </div>
+    <div class="title">Setmix</div>
+    <div class="tagline">dj set &amp; converter tool</div>
+    <div class="version">v1.0</div>
+  </div>
+
+  <div class="bottom">
+    <div class="sub" id="splash-sub">Запуск приложения...</div>
+    <div class="bar"><div class="bar-fill" id="splash-fill"></div></div>
+    <div class="row">
+      <span id="splash-percent">0%</span>
+      <span id="splash-detail">Ожидание...</span>
+    </div>
+    <div class="error" id="splash-error" style="display:none;">
+      <div class="error-text" id="splash-error-text"></div>
+      <button class="retry" id="splash-retry" type="button">Повторить</button>
+    </div>
+  </div>
+
+  <script>
+    // Состояние приходит из Rust событиями ffmpeg://setup-progress и
+    // ffmpeg://setup-error — без eval и без ручного экранирования строк.
+    function applySplashState(state) {
+      state = state || {};
+      var sub = document.getElementById('splash-sub');
+      var fill = document.getElementById('splash-fill');
+      var percent = document.getElementById('splash-percent');
+      var detail = document.getElementById('splash-detail');
+      if (sub && typeof state.message === 'string') sub.textContent = state.message;
+      if (fill && typeof state.percent === 'number') fill.style.width = state.percent + '%';
+      if (percent && typeof state.percent === 'number') percent.textContent = state.percent + '%';
+      if (detail) {
+        var text = 'Ожидание...';
+        if (typeof state.downloadedMb === 'number') {
+          text = state.downloadedMb.toFixed(1);
+          if (typeof state.totalMb === 'number') text += ' / ' + state.totalMb.toFixed(1);
+          text += ' MB';
+          if (typeof state.speedMbps === 'number') text += ' | ' + state.speedMbps.toFixed(2) + ' MB/s';
+        } else if (typeof state.detail === 'string') {
+          text = state.detail;
+        }
+        detail.textContent = text;
+      }
+      if (state.percent >= 100) {
+        var errorBox = document.getElementById('splash-error');
+        if (errorBox) errorBox.style.display = 'none';
+      }
+    }
+
+    function showSplashError(message) {
+      var box = document.getElementById('splash-error');
+      var text = document.getElementById('splash-error-text');
+      if (text) text.textContent = typeof message === 'string' && message ? message : 'Не удалось подготовить ffmpeg';
+      if (box) box.style.display = 'block';
+      var sub = document.getElementById('splash-sub');
+      if (sub) sub.textContent = 'Не удалось запустить компоненты';
+    }
+
+    // Ждём, пока Tauri внедрит глобальный API (window.__TAURI__): в Tauri v2
+    // invoke находится в __TAURI__.core.invoke, а подписка — в __TAURI__.event.listen.
+    function getTauriInvoke(tauri) {
+      if (!tauri) return null;
+      if (tauri.core && typeof tauri.core.invoke === 'function') return tauri.core.invoke;
+      if (typeof tauri.invoke === 'function') return tauri.invoke;
+      return null;
+    }
+
+    function whenTauri(callback) {
+      var tauri = window.__TAURI__;
+      var invokeFn = getTauriInvoke(tauri);
+      if (tauri && invokeFn && tauri.event && typeof tauri.event.listen === 'function') {
+        callback(tauri, invokeFn);
+        return;
+      }
+      window.setTimeout(function() { whenTauri(callback); }, 30);
+    }
+
+    function subscribeToSetupEvents(tauri, invokeFn) {
+      // Сообщаем Rust, что подписка готова — только после этого он шлёт прогресс.
+      Promise.all([
+        tauri.event.listen('ffmpeg://setup-progress', function(event) {
+          applySplashState(event && event.payload);
+        }),
+        tauri.event.listen('ffmpeg://setup-error', function(event) {
+          showSplashError(event && event.payload && event.payload.message);
+        })
+      ]).then(function() {
+        invokeFn('notify_splash_ready').catch(function() {});
+      });
+    }
+
+    function onDomReady() {
+      whenTauri(subscribeToSetupEvents);
+    }
+
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', onDomReady);
+    } else {
+      onDomReady();
+    }
+
+    document.getElementById('splash-close').addEventListener('click', function() {
+      whenTauri(function(_tauri, invokeFn) { invokeFn('dismiss_splash_window').catch(function() {}); });
+    });
+
+    document.getElementById('splash-retry').addEventListener('click', function() {
+      document.getElementById('splash-error').style.display = 'none';
+      document.getElementById('splash-sub').textContent = 'Повторная попытка...';
+      document.getElementById('splash-fill').style.width = '0%';
+      document.getElementById('splash-percent').textContent = '0%';
+      document.getElementById('splash-detail').textContent = 'Ожидание...';
+      whenTauri(function(_tauri, invokeFn) { invokeFn('retry_ffmpeg_setup').catch(function() {}); });
+    });
+  </script>
+</body>
+</html>

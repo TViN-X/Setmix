@@ -1,0 +1,36 @@
+import { open } from '@tauri-apps/plugin-dialog'
+
+export async function pickAudioFiles() {
+  const selected = await open({
+    multiple: true,
+    filters: [
+      {
+        name: 'Audio',
+        extensions: ['mp3', 'wav', 'flac', 'aac', 'm4a', 'ogg', 'opus', 'wma', 'aiff'],
+      },
+    ],
+  })
+  if (selected == null) return []
+  if (Array.isArray(selected)) return selected
+  return [selected]
+}
+
+export async function pickCoverImage() {
+  const selected = await open({
+    multiple: false,
+    filters: [{ name: 'Обложка', extensions: ['jpg', 'jpeg', 'png'] }],
+  })
+  if (typeof selected !== 'string') return null
+  return selected
+}
+
+export async function pickOutputFolder() {
+  const selected = await open({
+    directory: true,
+    multiple: false,
+  })
+  if (selected == null) return null
+  if (Array.isArray(selected)) return selected[0] ?? null
+  return selected
+}
+

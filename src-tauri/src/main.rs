@@ -1,0 +1,61 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod analysis;
+mod convert;
+mod covers;
+mod export;
+mod ffmpeg;
+mod models;
+mod playlists;
+mod probe;
+mod splash;
+mod tags;
+mod tasks;
+mod usb_export;
+
+use tauri::Manager;
+
+fn main() {
+  tauri::Builder::default()
+    .plugin(tauri_plugin_dialog::init())
+    .manage(tasks::TaskRegistry::default())
+    .invoke_handler(tauri::generate_handler![
+      convert::start_convert,
+      convert::cancel_convert,
+      export::export_set,
+      export::cancel_export,
+      usb_export::export_usb,
+      usb_export::cancel_usb_export,
+      probe::get_file_infos,
+      probe::get_file_infos_enriched,
+      probe::analyze_files,
+      covers::get_track_cover,
+      ffmpeg::ensure_ffmpeg,
+      ffmpeg::retry_ffmpeg_setup,
+      splash::notify_main_ready,
+      splash::notify_splash_ready,
+      splash::dismiss_splash_window,
+      tags::get_file_tags,
+      tags::set_file_tags,
+      playlists::list_playlists,
+      playlists::save_playlist,
+      playlists::delete_playlist,
+      playlists::grant_playlist_assets,
+      analysis::get_track_analysis,
+      analysis::analyze_track,
+      analysis::save_track_analysis
+    ])
+    .setup(|app| {
+      // Make sure we never show an empty main window before frontend is ready.
+      if let Some(main_win) = app.get_webview_window("main") {
+        let _ = main_win.hide();
+      }
+      let handle = app.handle().clone();
+      std::thread::spawn(move || {
+        ffmpeg::spawn_splash_setup(&handle);
+      });
+      Ok(())
+    })
+    .run(tauri::generate_context!())
+    .expect("error while running tauri application");
+}

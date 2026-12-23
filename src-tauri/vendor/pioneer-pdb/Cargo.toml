@@ -1,0 +1,9 @@
+[package]
+name = "pioneer-pdb"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Pioneer rekordbox DeviceSQL export.pdb writer (vendored from baken-export)"
+
+[dependencies]
+thiserror = "2"

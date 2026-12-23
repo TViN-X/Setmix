@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="120" y1="120" x2="910" y2="920" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#0E1425"/>
+      <stop offset="1" stop-color="#151E33"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="260" y1="250" x2="790" y2="790" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#4FD1FF"/>
+      <stop offset="1" stop-color="#7C83FF"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="64" y="64" width="896" height="896" rx="228" fill="url(#bg)"/>
+  <rect x="86" y="86" width="852" height="852" rx="206" stroke="#818CF8" stroke-opacity="0.26" stroke-width="10"/>
+
+  <rect x="188" y="184" width="648" height="648" rx="140" fill="#111B2F"/>
+  <rect x="188" y="184" width="648" height="648" rx="140" stroke="#818CF8" stroke-opacity="0.34" stroke-width="12"/>
+
+  <!-- Headphones frame (scaled up) -->
+  <path d="M288 606V518C288 394.3 388.3 294 512 294C635.7 294 736 394.3 736 518V606"
+    stroke="url(#accent)" stroke-width="30" stroke-linecap="round"/>
+  <rect x="270" y="586" width="98" height="190" rx="42" fill="#0D1629" stroke="url(#accent)" stroke-width="20"/>
+  <rect x="656" y="586" width="98" height="190" rx="42" fill="#0D1629" stroke="url(#accent)" stroke-width="20"/>
+
+  <!-- Document (scaled up) -->
+  <path d="M396 354H556L634 432V702C634 730.7 610.7 754 582 754H396C367.3 754 344 730.7 344 702V406C344 377.3 367.3 354 396 354Z"
+    fill="#0D1629" stroke="url(#accent)" stroke-width="18"/>
+  <path d="M556 354V404C556 419.5 568.5 432 584 432H634" stroke="url(#accent)" stroke-width="18" stroke-linecap="round"/>
+
+  <!-- Sound wave inside document -->
+  <path d="M414 622C440 588 472 588 498 622C524 656 556 656 582 622"
+    stroke="url(#accent)" stroke-width="18" stroke-linecap="round"/>
+  <path d="M414 572C440 538 472 538 498 572C524 606 556 606 582 572"
+    stroke="url(#accent)" stroke-width="18" stroke-linecap="round" opacity="0.92"/>
+  <path d="M414 672C440 638 472 638 498 672C524 706 556 706 582 672"
+    stroke="url(#accent)" stroke-width="18" stroke-linecap="round" opacity="0.82"/>
+</svg>

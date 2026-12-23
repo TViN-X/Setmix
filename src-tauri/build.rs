@@ -1,0 +1,32 @@
+fn main() {
+  tauri_build::try_build(
+    tauri_build::Attributes::new()
+      .app_manifest(tauri_build::AppManifest::new().commands(&[
+        "start_convert",
+        "cancel_convert",
+        "export_set",
+        "cancel_export",
+        "export_usb",
+        "cancel_usb_export",
+        "get_file_infos",
+        "get_file_infos_enriched",
+        "analyze_files",
+        "get_file_tags",
+        "set_file_tags",
+        "ensure_ffmpeg",
+        "retry_ffmpeg_setup",
+        "notify_main_ready",
+        "notify_splash_ready",
+        "dismiss_splash_window",
+        "list_playlists",
+        "save_playlist",
+        "delete_playlist",
+        "grant_playlist_assets",
+        "get_track_cover",
+        "get_track_analysis",
+        "analyze_track",
+        "save_track_analysis",
+      ])),
+  )
+  .expect("failed to build tauri app");
+}

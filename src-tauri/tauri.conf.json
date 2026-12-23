@@ -1,0 +1,64 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Setmix",
+  "version": "0.1.0",
+  "identifier": "com.tvin.setmix",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "beforeBuildCommand": "npm run build",
+    "devUrl": "http://localhost:1420",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "security": {
+      "capabilities": ["main-capability"],
+      "assetProtocol": {
+        "enable": true,
+        "scope": {
+          "allow": ["$HOME/**", "$AUDIO/**", "$VIDEO/**", "$DESKTOP/**", "$DOCUMENT/**", "$DOWNLOAD/**"],
+          "deny": []
+        }
+      }
+    },
+    "windows": [
+      {
+        "label": "main",
+        "title": "Setmix",
+        "width": 1280,
+        "height": 720,
+        "minWidth": 1280,
+        "minHeight": 720,
+        "backgroundColor": "#090D18",
+        "theme": "Dark",
+        "decorations": false,
+        "resizable": true,
+        "dragDropEnabled": true,
+        "visible": false
+      },
+      {
+        "label": "splashscreen",
+        "url": "/splashscreen.html",
+        "width": 400,
+        "height": 550,
+        "decorations": false,
+        "center": true,
+        "resizable": false,
+        "skipTaskbar": true,
+        "backgroundColor": "#0a0f1b",
+        "theme": "Dark"
+      }
+    ]
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.ico"
+    ]
+  }
+}
+

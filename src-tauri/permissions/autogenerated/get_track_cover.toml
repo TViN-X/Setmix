@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-get-track-cover"
+description = "Enables the get_track_cover command without any pre-configured scope."
+commands.allow = ["get_track_cover"]
+
+[[permission]]
+identifier = "deny-get-track-cover"
+description = "Denies the get_track_cover command without any pre-configured scope."
+commands.deny = ["get_track_cover"]

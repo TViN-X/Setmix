@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-notify-splash-ready"
+description = "Enables the notify_splash_ready command without any pre-configured scope."
+commands.allow = ["notify_splash_ready"]
+
+[[permission]]
+identifier = "deny-notify-splash-ready"
+description = "Denies the notify_splash_ready command without any pre-configured scope."
+commands.deny = ["notify_splash_ready"]

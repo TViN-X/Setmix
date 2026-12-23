@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-grant-playlist-assets"
+description = "Enables the grant_playlist_assets command without any pre-configured scope."
+commands.allow = ["grant_playlist_assets"]
+
+[[permission]]
+identifier = "deny-grant-playlist-assets"
+description = "Denies the grant_playlist_assets command without any pre-configured scope."
+commands.deny = ["grant_playlist_assets"]

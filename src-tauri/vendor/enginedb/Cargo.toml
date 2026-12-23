@@ -1,0 +1,11 @@
+[package]
+name = "enginedb"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Engine DJ library database writer (vendored from upstream)"
+
+[dependencies]
+flate2 = "1"
+rusqlite = { version = "0.44", features = ["bundled"] }
+uuid = { version = "1", features = ["v4"] }
