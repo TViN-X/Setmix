@@ -81,9 +81,19 @@ pub fn app_ffmpeg_dir(app: &AppHandle) -> Result<PathBuf, String> {
   Ok(base.join("ffmpeg"))
 }
 
+pub fn binary_filename(name: &str) -> String {
+  #[cfg(windows)]
+  {
+    format!("{name}.exe")
+  }
+  #[cfg(not(windows))]
+  {
+    name.to_string()
+  }
+}
+
 pub fn bundled_binary_path(app: &AppHandle, name: &str) -> Result<PathBuf, String> {
-  let exe = format!("{name}.exe");
-  Ok(app_ffmpeg_dir(app)?.join(exe))
+  Ok(app_ffmpeg_dir(app)?.join(binary_filename(name)))
 }
 
 pub fn resolve_binary(app: &AppHandle, name: &str) -> Result<PathBuf, String> {
@@ -154,12 +164,48 @@ pub fn show_splash_error(app: &AppHandle, error: &str) {
   );
 }
 
-const FFMPEG_DOWNLOAD_URL: &str = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip";
-const FFMPEG_CHECKSUM_URL: &str = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip.sha256";
+const FFMPEG_RELEASE_BASE: &str =
+  "https://github.com/TViN-X/Setmix/releases/download/ffmpeg-audio-v1";
+
+fn ffmpeg_asset_name() -> Option<&'static str> {
+  #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+  {
+    return Some("ffmpeg-windows-x86_64.zip");
+  }
+  #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+  {
+    return Some("ffmpeg-linux-x86_64.zip");
+  }
+  #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+  {
+    return Some("ffmpeg-macos-arm64.zip");
+  }
+  #[allow(unreachable_code)]
+  None
+}
+
+fn ensure_executable(path: &Path) -> Result<(), String> {
+  #[cfg(unix)]
+  {
+    use std::os::unix::fs::PermissionsExt;
+    let mut perms = fs::metadata(path)
+      .map_err(|e| format!("Не удалось прочитать права '{}': {e}", path.display()))?
+      .permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(path, perms)
+      .map_err(|e| format!("Не удалось выдать права на запуск '{}': {e}", path.display()))?;
+  }
+  #[cfg(not(unix))]
+  {
+    let _ = path;
+  }
+  Ok(())
+}
+
 const HTTP_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
-/// Общий таймаут запроса/загрузки: ~120 MB даже на медленном канале уложатся в 15 минут,
-/// но бесконечное зависание на мёртвом соединении исключено.
-const HTTP_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+/// Общий таймаут запроса/загрузки: лёгкая аудио-сборка обычно скачивается за
+/// несколько секунд, но оставляем запас для медленного соединения.
+const HTTP_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
 fn http_client() -> Result<reqwest::blocking::Client, String> {
   reqwest::blocking::Client::builder()
@@ -349,15 +395,22 @@ pub fn ensure_ffmpeg_setup(app: &AppHandle) -> Result<(), String> {
     return Ok(());
   }
 
+  let asset_name = ffmpeg_asset_name().ok_or_else(|| {
+    "Для этой платформы нет предсобранного ffmpeg. Установите ffmpeg и ffprobe вручную в PATH."
+      .to_string()
+  })?;
+  let download_url = format!("{FFMPEG_RELEASE_BASE}/{asset_name}");
+  let checksum_url = format!("{download_url}.sha256");
+
   emit_ffmpeg_setup_progress(app, "Загружаю ffmpeg...", 20, None, None, None);
   let zip_path = ffmpeg_dir.join("ffmpeg.zip");
-  download_file_with_progress(app, FFMPEG_DOWNLOAD_URL, &zip_path)?;
+  download_file_with_progress(app, &download_url, &zip_path)?;
 
   // Проверка целостности до распаковки: сверяем SHA-256 архива с контрольной
-  // суммой gyan.dev. При несовпадении архив удаляем и показываем ошибку.
+  // суммой из релиза. При несовпадении архив удаляем и показываем ошибку.
   emit_ffmpeg_setup_progress(app, "Проверяю контрольную сумму ffmpeg...", 66, None, None, None);
   let client = http_client()?;
-  let expected = download_expected_sha256(&client, FFMPEG_CHECKSUM_URL)?;
+  let expected = download_expected_sha256(&client, &checksum_url)?;
   let actual = sha256_file_hex(&zip_path)?;
   if !actual.eq_ignore_ascii_case(&expected) {
     let _ = fs::remove_file(&zip_path);
@@ -376,14 +429,18 @@ pub fn ensure_ffmpeg_setup(app: &AppHandle) -> Result<(), String> {
   unzip_with_progress(app, &zip_path, &extract_dir)?;
 
   emit_ffmpeg_setup_progress(app, "Завершаю установку...", 92, None, None, None);
-  let ffmpeg_found = find_file_recursive(&extract_dir, "ffmpeg.exe")
-    .ok_or_else(|| "Не найден ffmpeg.exe в архиве".to_string())?;
-  let ffprobe_found = find_file_recursive(&extract_dir, "ffprobe.exe")
-    .ok_or_else(|| "Не найден ffprobe.exe в архиве".to_string())?;
+  let ffmpeg_bin_name = binary_filename("ffmpeg");
+  let ffprobe_bin_name = binary_filename("ffprobe");
+  let ffmpeg_found = find_file_recursive(&extract_dir, &ffmpeg_bin_name)
+    .ok_or_else(|| format!("Не найден {ffmpeg_bin_name} в архиве"))?;
+  let ffprobe_found = find_file_recursive(&extract_dir, &ffprobe_bin_name)
+    .ok_or_else(|| format!("Не найден {ffprobe_bin_name} в архиве"))?;
   fs::copy(&ffmpeg_found, &ffmpeg_local)
-    .map_err(|e| format!("Не удалось скопировать ffmpeg.exe: {e}"))?;
+    .map_err(|e| format!("Не удалось скопировать {ffmpeg_bin_name}: {e}"))?;
   fs::copy(&ffprobe_found, &ffprobe_local)
-    .map_err(|e| format!("Не удалось скопировать ffprobe.exe: {e}"))?;
+    .map_err(|e| format!("Не удалось скопировать {ffprobe_bin_name}: {e}"))?;
+  ensure_executable(&ffmpeg_local)?;
+  ensure_executable(&ffprobe_local)?;
 
   let _ = fs::remove_file(&zip_path);
   let _ = fs::remove_dir_all(&extract_dir);

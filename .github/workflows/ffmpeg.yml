@@ -1,0 +1,304 @@
+name: Build Audio-Only FFmpeg
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to upload FFmpeg archives to'
+        required: false
+        default: 'ffmpeg-audio-v1'
+
+permissions:
+  contents: write
+
+env:
+  FFMPEG_VERSION: '7.1.1'
+  RELEASE_TAG: ${{ github.event.inputs.tag || 'ffmpeg-audio-v1' }}
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            asset: ffmpeg-windows-x86_64
+          - os: ubuntu-22.04
+            asset: ffmpeg-linux-x86_64
+          - os: macos-15
+            asset: ffmpeg-macos-arm64
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Setup MSYS2 (Windows)
+        if: matrix.os == 'windows-latest'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-nasm
+            mingw-w64-x86_64-pkg-config
+            mingw-w64-x86_64-zlib
+            mingw-w64-x86_64-lame
+            mingw-w64-x86_64-opus
+            mingw-w64-x86_64-libvorbis
+            mingw-w64-x86_64-libogg
+            make
+            curl
+            tar
+            xz
+            zip
+
+      - name: Install Linux deps
+        if: matrix.os == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y nasm pkg-config zlib1g-dev libmp3lame-dev libopus-dev libvorbis-dev libogg-dev curl xz-utils zip
+
+      - name: Install macOS deps
+        if: matrix.os == 'macos-15'
+        run: |
+          brew install nasm pkg-config lame opus libvorbis libogg
+
+      - name: Build Windows audio-only FFmpeg
+        if: matrix.os == 'windows-latest'
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz" -o ffmpeg.tar.xz
+          tar -xf ffmpeg.tar.xz
+          cd "ffmpeg-${FFMPEG_VERSION}"
+
+          ./configure \
+            --prefix="$PWD/_out" \
+            --disable-everything \
+            --disable-debug \
+            --disable-doc \
+            --disable-htmlpages \
+            --disable-manpages \
+            --disable-podpages \
+            --disable-txtpages \
+            --disable-ffplay \
+            --disable-network \
+            --disable-autodetect \
+            --disable-avdevice \
+            --disable-postproc \
+            --disable-shared \
+            --enable-static \
+            --enable-gpl \
+            --enable-zlib \
+            --enable-libmp3lame \
+            --enable-libopus \
+            --enable-libvorbis \
+            --pkg-config-flags="--static" \
+            --extra-ldflags="-static -static-libgcc -static-libstdc++" \
+            --extra-libs="-lm" \
+            --enable-protocol=file,pipe,crypto,data \
+            --enable-demuxer=mp3,mov,flac,wav,aiff,ogg,asf,aac,matroska,image2,jpeg_pipe,png_pipe,webp_pipe,bmp_pipe,ape,wv,ac3,eac3 \
+            --enable-muxer=mp3,ipod,mp4,flac,wav,aiff,ogg,opus,image2,f32le,s16le,s24le,null,md5 \
+            --enable-parser=mpegaudio,aac,aac_latm,flac,vorbis,opus,ac3,mjpeg,png,webp,bmp \
+            --enable-decoder=mp3,mp3float,aac,aac_latm,flac,alac,vorbis,opus,wmav1,wmav2,wmapro,wmalossless,ape,wavpack,ac3,eac3,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_s32be,pcm_f32le,pcm_f32be,pcm_f64le,pcm_f64be,pcm_u8,pcm_s8,pcm_mulaw,pcm_alaw,adpcm_ima_wav,adpcm_ms,mjpeg,png,webp,bmp \
+            --enable-encoder=libmp3lame,aac,flac,alac,libopus,libvorbis,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_f32le,mjpeg \
+            --enable-filter=aresample,aformat,anull,null,scale,volume,apad,atrim,copy \
+            --enable-bsf=aac_adtstoasc,mp3_header_decompress
+
+          make -j"$(nproc)"
+          make install
+          strip _out/bin/ffmpeg.exe _out/bin/ffprobe.exe
+
+          echo "=== Verify linked DLLs ==="
+          ldd _out/bin/ffmpeg.exe || true
+
+          echo "=== Smoke test ==="
+          _out/bin/ffmpeg.exe -version | head -n 1
+          _out/bin/ffprobe.exe -version | head -n 1
+          for enc in libmp3lame aac flac libopus libvorbis mjpeg; do
+            _out/bin/ffmpeg.exe -hide_banner -encoders | grep -q " $enc " || { echo "Missing encoder: $enc"; exit 1; }
+          done
+          _out/bin/ffmpeg.exe -hide_banner -muxers | grep -q " f32le " || { echo "Missing muxer: f32le"; exit 1; }
+          _out/bin/ffmpeg.exe -hide_banner -filters | grep -q " scale " || { echo "Missing filter: scale"; exit 1; }
+
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          cp _out/bin/ffmpeg.exe _out/bin/ffprobe.exe LICENSE.md COPYING.GPLv2 COPYING.LGPLv2.1 "$GITHUB_WORKSPACE/dist/" 2>/dev/null || \
+            cp _out/bin/ffmpeg.exe _out/bin/ffprobe.exe "$GITHUB_WORKSPACE/dist/"
+          cd "$GITHUB_WORKSPACE/dist"
+          zip -9 "${{ matrix.asset }}.zip" ffmpeg.exe ffprobe.exe LICENSE.md COPYING.GPLv2 COPYING.LGPLv2.1 2>/dev/null || \
+            zip -9 "${{ matrix.asset }}.zip" ffmpeg.exe ffprobe.exe
+          sha256sum "${{ matrix.asset }}.zip" > "${{ matrix.asset }}.zip.sha256"
+          ls -lh "${{ matrix.asset }}.zip" ffmpeg.exe ffprobe.exe
+
+      - name: Build Linux audio-only FFmpeg
+        if: matrix.os == 'ubuntu-22.04'
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz" -o ffmpeg.tar.xz
+          tar -xf ffmpeg.tar.xz
+          cd "ffmpeg-${FFMPEG_VERSION}"
+
+          # Build clean pkg-config-free static libs link so no extra .so deps remain.
+          STATIC_LIBS="$(find /usr/lib/x86_64-linux-gnu -maxdepth 1 \( -name 'libmp3lame.a' -o -name 'libopus.a' -o -name 'libvorbisenc.a' -o -name 'libvorbis.a' -o -name 'libogg.a' -o -name 'libz.a' \) | sort)"
+          echo "Static libs found:"
+          echo "$STATIC_LIBS"
+
+          ./configure \
+            --prefix="$PWD/_out" \
+            --disable-everything \
+            --disable-debug \
+            --disable-doc \
+            --disable-htmlpages \
+            --disable-manpages \
+            --disable-podpages \
+            --disable-txtpages \
+            --disable-ffplay \
+            --disable-network \
+            --disable-autodetect \
+            --disable-avdevice \
+            --disable-postproc \
+            --enable-gpl \
+            --enable-zlib \
+            --enable-libmp3lame \
+            --enable-libopus \
+            --enable-libvorbis \
+            --extra-ldflags="-Wl,-Bstatic -lmp3lame -lopus -lvorbisenc -lvorbis -logg -lz -Wl,-Bdynamic" \
+            --extra-libs="-lm -lpthread" \
+            --enable-protocol=file,pipe,crypto,data \
+            --enable-demuxer=mp3,mov,flac,wav,aiff,ogg,asf,aac,matroska,image2,jpeg_pipe,png_pipe,webp_pipe,bmp_pipe,ape,wv,ac3,eac3 \
+            --enable-muxer=mp3,ipod,mp4,flac,wav,aiff,ogg,opus,image2,f32le,s16le,s24le,null,md5 \
+            --enable-parser=mpegaudio,aac,aac_latm,flac,vorbis,opus,ac3,mjpeg,png,webp,bmp \
+            --enable-decoder=mp3,mp3float,aac,aac_latm,flac,alac,vorbis,opus,wmav1,wmav2,wmapro,wmalossless,ape,wavpack,ac3,eac3,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_s32be,pcm_f32le,pcm_f32be,pcm_f64le,pcm_f64be,pcm_u8,pcm_s8,pcm_mulaw,pcm_alaw,adpcm_ima_wav,adpcm_ms,mjpeg,png,webp,bmp \
+            --enable-encoder=libmp3lame,aac,flac,alac,libopus,libvorbis,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_f32le,mjpeg \
+            --enable-filter=aresample,aformat,anull,null,scale,volume,apad,atrim,copy \
+            --enable-bsf=aac_adtstoasc,mp3_header_decompress
+
+          make -j"$(nproc)"
+          make install
+          strip _out/bin/ffmpeg _out/bin/ffprobe
+
+          echo "=== Verify linked libraries ==="
+          ldd _out/bin/ffmpeg
+
+          echo "=== Smoke test ==="
+          _out/bin/ffmpeg -version | head -n 1
+          _out/bin/ffprobe -version | head -n 1
+          for enc in libmp3lame aac flac libopus libvorbis mjpeg; do
+            _out/bin/ffmpeg -hide_banner -encoders | grep -q " $enc " || { echo "Missing encoder: $enc"; exit 1; }
+          done
+          _out/bin/ffmpeg -hide_banner -muxers | grep -q " f32le " || { echo "Missing muxer: f32le"; exit 1; }
+          _out/bin/ffmpeg -hide_banner -filters | grep -q " scale " || { echo "Missing filter: scale"; exit 1; }
+
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          cp _out/bin/ffmpeg _out/bin/ffprobe LICENSE.md COPYING.GPLv2 COPYING.LGPLv2.1 "$GITHUB_WORKSPACE/dist/" 2>/dev/null || \
+            cp _out/bin/ffmpeg _out/bin/ffprobe "$GITHUB_WORKSPACE/dist/"
+          cd "$GITHUB_WORKSPACE/dist"
+          zip -9 "${{ matrix.asset }}.zip" ffmpeg ffprobe LICENSE.md COPYING.GPLv2 COPYING.LGPLv2.1 2>/dev/null || \
+            zip -9 "${{ matrix.asset }}.zip" ffmpeg ffprobe
+          sha256sum "${{ matrix.asset }}.zip" > "${{ matrix.asset }}.zip.sha256"
+          ls -lh "${{ matrix.asset }}.zip" ffmpeg ffprobe
+
+      - name: Build macOS audio-only FFmpeg
+        if: matrix.os == 'macos-15'
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz" -o ffmpeg.tar.xz
+          tar -xf ffmpeg.tar.xz
+          cd "ffmpeg-${FFMPEG_VERSION}"
+
+          # Hide Homebrew dylibs during configure/link via a temp lib dir containing only .a files
+          STATIC_LIB_DIR="$PWD/_static_libs"
+          mkdir -p "$STATIC_LIB_DIR"
+          for pkg in lame opus libvorbis libogg; do
+            PREFIX="$(brew --prefix "$pkg")"
+            cp "$PREFIX"/lib/*.a "$STATIC_LIB_DIR/" 2>/dev/null || true
+          done
+          INC_FLAGS="-I$(brew --prefix lame)/include -I$(brew --prefix opus)/include -I$(brew --prefix libvorbis)/include -I$(brew --prefix libogg)/include"
+
+          ./configure \
+            --prefix="$PWD/_out" \
+            --disable-everything \
+            --disable-debug \
+            --disable-doc \
+            --disable-htmlpages \
+            --disable-manpages \
+            --disable-podpages \
+            --disable-txtpages \
+            --disable-ffplay \
+            --disable-network \
+            --disable-autodetect \
+            --disable-avdevice \
+            --disable-postproc \
+            --enable-gpl \
+            --enable-zlib \
+            --enable-libmp3lame \
+            --enable-libopus \
+            --enable-libvorbis \
+            --extra-cflags="$INC_FLAGS" \
+            --extra-ldflags="-L$STATIC_LIB_DIR" \
+            --extra-libs="-lvorbisenc -lvorbis -logg -lm" \
+            --enable-protocol=file,pipe,crypto,data \
+            --enable-demuxer=mp3,mov,flac,wav,aiff,ogg,asf,aac,matroska,image2,jpeg_pipe,png_pipe,webp_pipe,bmp_pipe,ape,wv,ac3,eac3 \
+            --enable-muxer=mp3,ipod,mp4,flac,wav,aiff,ogg,opus,image2,f32le,s16le,s24le,null,md5 \
+            --enable-parser=mpegaudio,aac,aac_latm,flac,vorbis,opus,ac3,mjpeg,png,webp,bmp \
+            --enable-decoder=mp3,mp3float,aac,aac_latm,flac,alac,vorbis,opus,wmav1,wmav2,wmapro,wmalossless,ape,wavpack,ac3,eac3,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_s32be,pcm_f32le,pcm_f32be,pcm_f64le,pcm_f64be,pcm_u8,pcm_s8,pcm_mulaw,pcm_alaw,adpcm_ima_wav,adpcm_ms,mjpeg,png,webp,bmp \
+            --enable-encoder=libmp3lame,aac,flac,alac,libopus,libvorbis,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_f32le,mjpeg \
+            --enable-filter=aresample,aformat,anull,null,scale,volume,apad,atrim,copy \
+            --enable-bsf=aac_adtstoasc,mp3_header_decompress
+
+          make -j"$(sysctl -n hw.ncpu)"
+          make install
+          strip _out/bin/ffmpeg _out/bin/ffprobe
+
+          echo "=== Verify linked libraries ==="
+          otool -L _out/bin/ffmpeg
+
+          echo "=== Smoke test ==="
+          _out/bin/ffmpeg -version | head -n 1
+          _out/bin/ffprobe -version | head -n 1
+          for enc in libmp3lame aac flac libopus libvorbis mjpeg; do
+            _out/bin/ffmpeg -hide_banner -encoders | grep -q " $enc " || { echo "Missing encoder: $enc"; exit 1; }
+          done
+          _out/bin/ffmpeg -hide_banner -muxers | grep -q " f32le " || { echo "Missing muxer: f32le"; exit 1; }
+          _out/bin/ffmpeg -hide_banner -filters | grep -q " scale " || { echo "Missing filter: scale"; exit 1; }
+
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          cp _out/bin/ffmpeg _out/bin/ffprobe LICENSE.md COPYING.GPLv2 COPYING.LGPLv2.1 "$GITHUB_WORKSPACE/dist/" 2>/dev/null || \
+            cp _out/bin/ffmpeg _out/bin/ffprobe "$GITHUB_WORKSPACE/dist/"
+          cd "$GITHUB_WORKSPACE/dist"
+          zip -9 "${{ matrix.asset }}.zip" ffmpeg ffprobe LICENSE.md COPYING.GPLv2 COPYING.LGPLv2.1 2>/dev/null || \
+            zip -9 "${{ matrix.asset }}.zip" ffmpeg ffprobe
+          shasum -a 256 "${{ matrix.asset }}.zip" > "${{ matrix.asset }}.zip.sha256"
+          ls -lh "${{ matrix.asset }}.zip" ffmpeg ffprobe
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: |
+            dist/${{ matrix.asset }}.zip
+            dist/${{ matrix.asset }}.zip.sha256
+
+  publish-release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all built artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          ls -lh artifacts/
+          if ! gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release create "${RELEASE_TAG}" \
+              --title "Setmix Audio-Only FFmpeg (${RELEASE_TAG})" \
+              --notes "Minimal static audio-only FFmpeg ${FFMPEG_VERSION} builds (ffmpeg + ffprobe, no ffplay, no video codecs) used by Setmix on first launch. Built from official FFmpeg source (GPLv2+ / LGPLv2.1+) with libmp3lame, libopus, libvorbis, AAC, FLAC, ALAC, WAV, AIFF, WMA, and MJPEG/PNG/WebP cover support." \
+              --latest=false
+          fi
+          gh release upload "${RELEASE_TAG}" artifacts/* --clobber
