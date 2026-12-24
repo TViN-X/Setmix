@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { useI18n } from '../../lib/i18n'
 import {
   createPlaylistId,
   deletePlaylist as deletePlaylistBackend,
@@ -43,6 +44,7 @@ function isDescendantFolder(
  * перезапись, переименование, дублирование, перемещение и удаление.
  */
 export function usePlaylists() {
+  const { locale } = useI18n()
   const [playlists, setPlaylists] = useState<Playlist[]>([])
   const [folders, setFolders] = useState<PlaylistFolder[]>([])
   const [loading, setLoading] = useState(true)
@@ -204,7 +206,7 @@ export function usePlaylists() {
       const now = Date.now()
       const draft: Playlist = {
         id: createPlaylistId(),
-        name: uniqueCopyName(playlist.name, playlistsRef.current),
+        name: uniqueCopyName(playlist.name, playlistsRef.current, locale),
         folderId: playlist.folderId ?? null,
         createdAt: now,
         updatedAt: now,
@@ -219,27 +221,64 @@ export function usePlaylists() {
         setCreating(false)
       }
     },
-    [upsert],
+    [upsert, locale],
   )
 
   // ---- операции с папками ----
 
-  const createFolder = useCallback(async (name: string, parentId: string | null = null) => {
-    const clean = normalizePlaylistName(name)
-    if (!clean) return null
-    const nextFolder: PlaylistFolder = {
-      id: createPlaylistId(),
-      name: clean,
-      parentId: parentId ?? null,
-      createdAt: Date.now(),
-    }
-    const next = sortFolders([...foldersRef.current, nextFolder])
+  const createFolder = useCallback(
+    async (name: string, parentId: string | null = null, tracks: PlaylistTrack[] = []) => {
+      const clean = normalizePlaylistName(name)
+      if (!clean) return null
+      const nextFolder: PlaylistFolder = {
+        id: createPlaylistId(),
+        name: clean,
+        parentId: parentId ?? null,
+        createdAt: Date.now(),
+        tracks,
+      }
+      const next = sortFolders([...foldersRef.current, nextFolder])
+      const saved = await savePlaylistFolders(next)
+      const sorted = sortFolders(saved)
+      foldersRef.current = sorted
+      if (mountedRef.current) setFolders(sorted)
+      return nextFolder
+    },
+    [],
+  )
+
+  const updateFolderTracks = useCallback(async (folderId: string, tracks: PlaylistTrack[]) => {
+    const folder = foldersRef.current.find((f) => f.id === folderId)
+    if (!folder) return null
+    const updated: PlaylistFolder = { ...folder, tracks }
+    const next = foldersRef.current.map((f) => (f.id === folderId ? updated : f))
     const saved = await savePlaylistFolders(next)
     const sorted = sortFolders(saved)
     foldersRef.current = sorted
     if (mountedRef.current) setFolders(sorted)
-    return nextFolder
+    return updated
   }, [])
+
+  const appendTracksToFolder = useCallback(
+    async (folderId: string, tracks: PlaylistTrack[]) => {
+      const folder = foldersRef.current.find((f) => f.id === folderId)
+      if (!folder) return null
+      const existing = folder.tracks ?? []
+      const existingPaths = new Set(existing.map((t) => t.inputPath.replace(/\\/g, '/').toLowerCase()))
+      const toAdd = tracks.filter((t) => !existingPaths.has(t.inputPath.replace(/\\/g, '/').toLowerCase()))
+      if (toAdd.length === 0) {
+        return { saved: folder, addedCount: 0 }
+      }
+      const updated: PlaylistFolder = { ...folder, tracks: [...existing, ...toAdd] }
+      const next = foldersRef.current.map((f) => (f.id === folderId ? updated : f))
+      const saved = await savePlaylistFolders(next)
+      const sorted = sortFolders(saved)
+      foldersRef.current = sorted
+      if (mountedRef.current) setFolders(sorted)
+      return { saved: updated, addedCount: toAdd.length }
+    },
+    [],
+  )
 
   const renameFolder = useCallback(async (id: string, name: string) => {
     const clean = normalizePlaylistName(name)
@@ -297,6 +336,8 @@ export function usePlaylists() {
     movePlaylistToFolder,
     appendTracksToPlaylist,
     createFolder,
+    updateFolderTracks,
+    appendTracksToFolder,
     renameFolder,
     deleteFolder,
     moveFolder,

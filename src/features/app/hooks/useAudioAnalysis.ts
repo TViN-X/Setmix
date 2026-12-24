@@ -7,7 +7,13 @@ import {
   saveTrackAnalysis,
 } from '../../../lib/tauri-track-analysis'
 import { yieldToMainThread } from '../../../lib/yield-main-thread'
+import {
+  loadSavedBpmRange,
+  saveBpmRange,
+  type BpmRange,
+} from '../bpm-range'
 import type { Job } from '../types'
+import { useI18n } from '../../../lib/i18n'
 
 export function isJobAnalyzed(job: { analysisBpm?: string | null; analysisCamelotKey?: string | null }) {
   const bpmOk = job.analysisBpm != null && job.analysisBpm.trim().length > 0
@@ -21,17 +27,19 @@ const ANALYSIS_CONCURRENCY = 2
 async function analyzeSingleTrack(params: {
   inputPath: string
   inputName: string
+  bpmRange: BpmRange
   getAudioCtx: () => AudioContext
   isCancelled: () => boolean
+  tr: (ru: string, en: string) => string
 }): Promise<{ bpm: string | null; camelotKey: string | null; tagWarning: string | null }> {
-  const { inputPath, inputName, getAudioCtx, isCancelled } = params
+  const { inputPath, inputName, bpmRange, getAudioCtx, isCancelled, tr } = params
 
   // 1) Rust analyze_track (BELOW_NORMAL_PRIORITY_CLASS) декодирует файл ОДИН раз,
   //    строит точную сетку + 3-полосную волну и кэширует 18с i16-сегменты.
   const prevCachedPromise = getTrackAnalysis(inputPath).catch(() => null)
   const [prevCached, fullRaw] = await Promise.all([
     prevCachedPromise,
-    analyzeTrack(inputPath, null, true),
+    analyzeTrack(inputPath, null, true, bpmRange.min, bpmRange.max),
   ])
 
   if (isCancelled()) return { bpm: null, camelotKey: null, tagWarning: null }
@@ -53,6 +61,15 @@ async function analyzeSingleTrack(params: {
       ...full,
       mainCueMs: prevCached.mainCueMs ?? full.mainCueMs,
       hotCues: prevCached.hotCues?.some(Boolean) ? prevCached.hotCues : full.hotCues,
+    }
+  }
+  if (full.features && keyRes.keyConfidence != null) {
+    full = {
+      ...full,
+      features: {
+        ...full.features,
+        keyConfidence: keyRes.keyConfidence,
+      },
     }
   }
 
@@ -82,7 +99,7 @@ async function analyzeSingleTrack(params: {
     }
   } catch (tagErr) {
     const msg = tagErr instanceof Error ? tagErr.message : String(tagErr)
-    tagWarning = `Теги не записаны для «${inputName}»: ${msg}`
+    tagWarning = tr(`Теги не записаны для «${inputName}»: ${msg}`, `Tags were not written for «${inputName}»: ${msg}`)
   }
 
   // 3) Сохраняем анализ ПОСЛЕ записи тегов, чтобы подпись файла была актуальной.
@@ -105,12 +122,18 @@ export function useAudioAnalysis(params: {
   onAnalysisSaved?: (jobId: string) => void
 }) {
   const { jobs, setJobs, checkedJobIds, isConverting, onAnalysisSaved } = params
+  const { tr } = useI18n()
   const [isAnalyzingFiles, setIsAnalyzingFiles] = useState(false)
   const [analysisProgressCurrent, setAnalysisProgressCurrent] = useState(0)
   const [analysisProgressTotal, setAnalysisProgressTotal] = useState(0)
   const [analysisError, setAnalysisError] = useState<string | null>(null)
   const [analysisCurrentFileName, setAnalysisCurrentFileName] = useState<string>('')
-  const [analysisCurrentStep, setAnalysisCurrentStep] = useState<string>('Ожидание')
+  const [analysisCurrentStep, setAnalysisCurrentStep] = useState<string>(() => tr('Ожидание', 'Idle'))
+  const [bpmRange, setBpmRangeState] = useState<BpmRange>(() => loadSavedBpmRange())
+  const setBpmRange = useCallback((next: BpmRange) => {
+    setBpmRangeState(next)
+    saveBpmRange(next)
+  }, [])
   const analysisCancelRef = useRef(false)
   const [analysisConfirm, setAnalysisConfirm] = useState<null | {
     jobIds: string[]
@@ -140,7 +163,12 @@ export function useAudioAnalysis(params: {
       setAnalysisProgressCurrent(0)
       setAnalysisProgressTotal(target.length)
       setAnalysisCurrentFileName('')
-      setAnalysisCurrentStep(`Параллельный анализ (${Math.min(ANALYSIS_CONCURRENCY, target.length)} потока)…`)
+      setAnalysisCurrentStep(
+        tr(
+          `Параллельный анализ (${Math.min(ANALYSIS_CONCURRENCY, target.length)} потока)…`,
+          `Parallel analysis (${Math.min(ANALYSIS_CONCURRENCY, target.length)} threads)…`,
+        ),
+      )
       analysisCancelRef.current = false
 
       // Воспроизведение НЕ останавливаем — треки можно слушать во время анализа.
@@ -160,14 +188,16 @@ export function useAudioAnalysis(params: {
             if (i >= target.length) break
             const job = target[i]!
             setAnalysisCurrentFileName(job.inputName)
-            setAnalysisCurrentStep('Анализ сетки, волны и тональности…')
+            setAnalysisCurrentStep(tr('Анализ сетки, волны и тональности…', 'Analyzing beat grid, waveform and key…'))
 
             try {
               const { bpm, camelotKey, tagWarning } = await analyzeSingleTrack({
                 inputPath: job.inputPath,
                 inputName: job.inputName,
+                bpmRange,
                 getAudioCtx,
                 isCancelled: () => analysisCancelRef.current,
+                tr,
               })
               if (tagWarning) {
                 setAnalysisError((prev) => (prev ? `${prev}\n${tagWarning}` : tagWarning))
@@ -190,7 +220,10 @@ export function useAudioAnalysis(params: {
                   return String(e)
                 }
               })()
-              const message = `Ошибка анализа трека: ${job.inputName} (${i + 1}/${target.length}): ${detail}`
+              const message = tr(
+                `Ошибка анализа трека: ${job.inputName} (${i + 1}/${target.length}): ${detail}`,
+                `Track analysis error: ${job.inputName} (${i + 1}/${target.length}): ${detail}`,
+              )
               setAnalysisError((prev) => (prev ? `${prev}\n${message}` : message))
             } finally {
               completed += 1
@@ -207,11 +240,11 @@ export function useAudioAnalysis(params: {
         setAnalysisProgressCurrent(0)
         setAnalysisProgressTotal(0)
         setAnalysisCurrentFileName('')
-        setAnalysisCurrentStep('Ожидание')
+        setAnalysisCurrentStep(tr('Ожидание', 'Idle'))
         analysisCancelRef.current = false
       }
     },
-    [isAnalyzingFiles, isConverting, jobs, setJobs, onAnalysisSaved],
+    [isAnalyzingFiles, isConverting, jobs, setJobs, onAnalysisSaved, bpmRange, tr],
   )
 
   /** Анализ произвольного списка треков библиотеки (в т.ч. из не открытых сетов). */
@@ -227,7 +260,12 @@ export function useAudioAnalysis(params: {
       setAnalysisProgressCurrent(0)
       setAnalysisProgressTotal(items.length)
       setAnalysisCurrentFileName('')
-      setAnalysisCurrentStep(`Анализ библиотеки (${Math.min(ANALYSIS_CONCURRENCY, items.length)} потока)…`)
+      setAnalysisCurrentStep(
+        tr(
+          `Анализ библиотеки (${Math.min(ANALYSIS_CONCURRENCY, items.length)} потока)…`,
+          `Library analysis (${Math.min(ANALYSIS_CONCURRENCY, items.length)} threads)…`,
+        ),
+      )
       analysisCancelRef.current = false
 
       let libFallbackAudioCtx: AudioContext | null = null
@@ -246,14 +284,16 @@ export function useAudioAnalysis(params: {
             if (i >= items.length) break
             const item = items[i]!
             setAnalysisCurrentFileName(item.inputName)
-            setAnalysisCurrentStep('Анализ библиотеки…')
+            setAnalysisCurrentStep(tr('Анализ библиотеки…', 'Analyzing the library…'))
 
             try {
               const { bpm, camelotKey, tagWarning } = await analyzeSingleTrack({
                 inputPath: item.inputPath,
                 inputName: item.inputName,
+                bpmRange,
                 getAudioCtx: getLibAudioCtx,
                 isCancelled: () => analysisCancelRef.current,
+                tr,
               })
               if (tagWarning) {
                 setAnalysisError((prev) => (prev ? `${prev}\n${tagWarning}` : tagWarning))
@@ -261,7 +301,10 @@ export function useAudioAnalysis(params: {
               onTrackResult?.(item.inputPath, bpm, camelotKey)
             } catch (e) {
               const detail = e instanceof Error ? e.message : String(e)
-              const message = `Ошибка анализа трека: ${item.inputName}: ${detail}`
+              const message = tr(
+                `Ошибка анализа трека: ${item.inputName}: ${detail}`,
+                `Track analysis error: ${item.inputName}: ${detail}`,
+              )
               setAnalysisError((prev) => (prev ? `${prev}\n${message}` : message))
             } finally {
               completed += 1
@@ -278,11 +321,11 @@ export function useAudioAnalysis(params: {
         setAnalysisProgressCurrent(0)
         setAnalysisProgressTotal(0)
         setAnalysisCurrentFileName('')
-        setAnalysisCurrentStep('Ожидание')
+        setAnalysisCurrentStep(tr('Ожидание', 'Idle'))
         analysisCancelRef.current = false
       }
     },
-    [isAnalyzingFiles, isConverting],
+    [isAnalyzingFiles, isConverting, bpmRange, tr],
   )
 
   const requestAnalyzeJobs = useCallback(
@@ -296,14 +339,10 @@ export function useAudioAnalysis(params: {
       const analyzedCount = eligible.filter(isJobAnalyzed).length
       const unanalyzedCount = eligible.length - analyzedCount
 
-      if (analyzedCount === 0) {
-        await runAnalysisForJobIds(jobIds, 'missingOnly')
-        return
-      }
-
+      // Всегда открываем диалог перед стартом анализа, чтобы можно было выбрать диапазон BPM.
       setAnalysisConfirm({ jobIds, total: eligible.length, analyzedCount, unanalyzedCount })
     },
-    [isAnalyzingFiles, isConverting, jobs, runAnalysisForJobIds],
+    [isAnalyzingFiles, isConverting, jobs],
   )
 
   const onAnalyzeFiles = useCallback(async () => {
@@ -318,8 +357,8 @@ export function useAudioAnalysis(params: {
 
   const cancelAnalysis = useCallback(() => {
     analysisCancelRef.current = true
-    setAnalysisCurrentStep('Отмена… завершаю текущие операции')
-  }, [])
+    setAnalysisCurrentStep(tr('Отмена… завершаю текущие операции', 'Cancelling… finishing current operations'))
+  }, [tr])
 
   return {
     isAnalyzingFiles,
@@ -330,6 +369,8 @@ export function useAudioAnalysis(params: {
     analysisCurrentStep,
     analysisConfirm,
     setAnalysisConfirm,
+    bpmRange,
+    setBpmRange,
     analysisTargetCount,
     runAnalysisForJobIds,
     analyzeLibraryPaths,

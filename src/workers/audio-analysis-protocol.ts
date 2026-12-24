@@ -29,6 +29,8 @@ export interface WorkerAnalyzeResult {
   id: number
   bpm: string | null
   camelotKey: string | null
+  /** Уверенность детектора тональности 0..1. */
+  keyConfidence?: number | null
   /** Для диагностики: сколько сегментов реально проанализировано. */
   segmentsAnalyzed: number
   /** Декодированная длительность в секундах (для сообщения об ошибке). */

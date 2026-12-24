@@ -30,6 +30,9 @@ export function usePlayer(jobs: Job[]) {
   const [volume, setVolume] = useState(() => readSavedPlayerVolume())
   const prevVolumeRef = useRef(1)
   const audioRef = useRef<HTMLAudioElement>(null)
+  const pendingSeekTailRef = useRef(false)
+  const auditionToJobRef = useRef<Job | null>(null)
+  const [auditioningPairId, setAuditioningPairId] = useState<string | null>(null)
 
   const playerSrcUrl = useMemo(
     () => (playingJob ? convertFileSrc(playingJob.inputPath) : ''),
@@ -161,6 +164,15 @@ export function usePlayer(jobs: Job[]) {
     const el = audioRef.current
     if (!el) return
     const onEnded = () => {
+      if (auditionToJobRef.current) {
+        const nextJob = auditionToJobRef.current
+        auditionToJobRef.current = null
+        pendingSeekTailRef.current = false
+        setAuditioningPairId(null)
+        setPlayingJob(nextJob)
+        setIsAudioPaused(false)
+        return
+      }
       const pj = playingJobRef.current
       const list = jobsRef.current
       if (!pj) {
@@ -176,7 +188,15 @@ export function usePlayer(jobs: Job[]) {
       }
     }
     const onTimeUpdate = () => setAudioCurrentTime(el.currentTime)
-    const onLoadedMetadata = () => setAudioDuration(el.duration)
+    const onLoadedMetadata = () => {
+      setAudioDuration(el.duration)
+      if (pendingSeekTailRef.current && Number.isFinite(el.duration) && el.duration > 0) {
+        pendingSeekTailRef.current = false
+        const target = Math.max(0, el.duration - 12)
+        el.currentTime = target
+        setAudioCurrentTime(target)
+      }
+    }
     const onDurationChange = () => setAudioDuration(el.duration)
     el.addEventListener('ended', onEnded)
     el.addEventListener('timeupdate', onTimeUpdate)
@@ -273,6 +293,26 @@ export function usePlayer(jobs: Job[]) {
 
   const togglePause = useCallback(() => setIsAudioPaused((p) => !p), [])
 
+  /** Быстрое прослушивание стыка: последние 12 сек `fromJob`, затем старт `toJob`. */
+  const auditionTransition = useCallback((fromJob: Job, toJob: Job) => {
+    auditionToJobRef.current = toJob
+    setAuditioningPairId(`${fromJob.jobId}->${toJob.jobId}`)
+    const el = audioRef.current
+    const cur = playingJobRef.current
+    if (cur && sameTrack(cur, fromJob) && el && Number.isFinite(el.duration) && el.duration > 0) {
+      pendingSeekTailRef.current = false
+      const target = Math.max(0, el.duration - 12)
+      el.currentTime = target
+      setAudioCurrentTime(target)
+      setIsAudioPaused(false)
+      el.play().catch(() => {})
+      return
+    }
+    pendingSeekTailRef.current = true
+    setPlayingJob(fromJob)
+    setIsAudioPaused(false)
+  }, [])
+
   return {
     audioRef,
     playingJob,
@@ -296,5 +336,7 @@ export function usePlayer(jobs: Job[]) {
     stopPlayback,
     seek,
     togglePause,
+    auditionTransition,
+    auditioningPairId,
   }
 }

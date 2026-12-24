@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { LoaderCircle, X } from 'lucide-react'
 import { Button } from '../../components/ui/button'
 import { MAX_PLAYLIST_NAME_LENGTH, normalizePlaylistName, validatePlaylistName } from './playlists'
+import { useI18n } from '../../lib/i18n'
 
 type PlaylistNameDialogProps = {
   open: boolean
@@ -24,6 +25,7 @@ export function PlaylistNameDialog({
   onCancel,
   onSubmit,
 }: PlaylistNameDialogProps) {
+  const { tr, locale } = useI18n()
   const [name, setName] = useState(initialName)
   const [error, setError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
@@ -45,7 +47,7 @@ export function PlaylistNameDialog({
 
   async function submit() {
     if (submitting) return
-    const validation = validatePlaylistName(name)
+    const validation = validatePlaylistName(name, locale)
     if (validation) {
       setError(validation)
       inputRef.current?.focus()
@@ -65,7 +67,7 @@ export function PlaylistNameDialog({
 
   return (
     <div
-      className="fixed inset-0 z-[247] grid place-items-center bg-black/55 backdrop-blur-sm"
+      className="fixed inset-0 z-[247] grid place-items-center bg-black/65 backdrop-blur-sm"
       role="dialog"
       aria-modal
       aria-label={title}
@@ -80,7 +82,7 @@ export function PlaylistNameDialog({
       }}
     >
       <div
-        className="setmix-pop-in w-[min(480px,92vw)] rounded-2xl border border-[rgb(var(--accent))]/35 bg-[linear-gradient(160deg,rgba(10,14,25,0.97),rgba(14,20,33,0.94))] p-5 shadow-[0_20px_60px_rgba(2,6,23,0.55)]"
+        className="setmix-pop-in w-[min(480px,92vw)] rounded-2xl border border-white/[0.12] bg-[#0d111a]/96 p-5 shadow-[0_24px_64px_rgba(0,0,0,0.75)] backdrop-blur-xl"
         onMouseDown={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-3">
@@ -89,7 +91,7 @@ export function PlaylistNameDialog({
             type="button"
             onClick={onCancel}
             disabled={submitting}
-            aria-label="Закрыть"
+            aria-label={tr('Закрыть', 'Close')}
             className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-[rgb(var(--muted))] transition hover:bg-white/10 hover:text-[rgb(var(--fg))] disabled:opacity-40"
           >
             <X className="h-4 w-4" />
@@ -110,7 +112,7 @@ export function PlaylistNameDialog({
             className="text-xs font-medium text-[rgb(var(--muted))]"
             htmlFor="playlist-name-input"
           >
-            Название сета
+            {tr('Название сета', 'Set name')}
           </label>
           <input
             id="playlist-name-input"
@@ -121,7 +123,7 @@ export function PlaylistNameDialog({
               if (error) setError(null)
             }}
             maxLength={MAX_PLAYLIST_NAME_LENGTH}
-            placeholder="Например: Friday Night Mix #12"
+            placeholder={tr('Например: Friday Night Mix #12', 'For example: Friday Night Mix #12')}
             disabled={submitting}
             autoComplete="off"
             spellCheck={false}
@@ -129,7 +131,7 @@ export function PlaylistNameDialog({
           />
           <div className="mt-1.5 flex items-start justify-between gap-2 text-[11px]">
             <span className={error ? 'text-[rgb(var(--danger))]' : 'text-[rgb(var(--muted))]'}>
-              {error ?? 'Название можно изменить позже в библиотеке.'}
+              {error ?? tr('Название можно изменить позже в библиотеке.', 'You can rename it later in the library.')}
             </span>
             <span className="shrink-0 tabular-nums text-[rgb(var(--muted))]">
               {normalizePlaylistName(name).length}/{MAX_PLAYLIST_NAME_LENGTH}
@@ -144,7 +146,7 @@ export function PlaylistNameDialog({
               onClick={onCancel}
               disabled={submitting}
             >
-              Отмена
+              {tr('Отмена', 'Cancel')}
             </Button>
             <Button
               type="submit"
@@ -152,7 +154,7 @@ export function PlaylistNameDialog({
               disabled={submitting}
             >
               {submitting ? <LoaderCircle className="h-4 w-4 animate-spin" /> : null}
-              {submitting ? 'Сохраняю…' : confirmLabel}
+              {submitting ? tr('Сохраняю…', 'Saving…') : confirmLabel}
             </Button>
           </div>
         </form>

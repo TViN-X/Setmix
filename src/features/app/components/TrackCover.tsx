@@ -2,6 +2,7 @@ import { memo, useState } from 'react'
 import { convertFileSrc } from '@tauri-apps/api/core'
 import { Disc3 } from 'lucide-react'
 import { cn } from '../../../lib/cn'
+import { useI18n } from '../../../lib/i18n'
 
 type TrackCoverProps = {
   /** Путь к файлу обложки от backend; null/undefined — обложки ещё нет или она отсутствует. */
@@ -21,6 +22,7 @@ const SIZE_CLASS: Record<TrackCoverProps['size'], string> = {
  * если у трека нет встроенной/рядом лежащей обложки.
  */
 export const TrackCover = memo(function TrackCover({ coverPath, label, size }: TrackCoverProps) {
+  const { tr } = useI18n()
   // Если файл обложки исчез/не читается WebView — показываем заглушку.
   const [failedPath, setFailedPath] = useState<string | null>(null)
   const showImage = Boolean(coverPath) && failedPath !== coverPath
@@ -35,7 +37,7 @@ export const TrackCover = memo(function TrackCover({ coverPath, label, size }: T
       {showImage && coverPath ? (
         <img
           src={convertFileSrc(coverPath)}
-          alt={`Обложка: ${label}`}
+          alt={tr(`Обложка: ${label}`, `Cover: ${label}`)}
           loading="lazy"
           draggable={false}
           className="h-full w-full object-cover"

@@ -2,6 +2,7 @@ import { useCallback, useRef, useState, type Dispatch, type SetStateAction } fro
 import { getTrackCover } from '../../../lib/tauri-covers'
 import { getFileTags, setFileTags } from '../../../lib/tauri-tags'
 import type { Job, TagEditorFormState } from '../types'
+import { useI18n } from '../../../lib/i18n'
 
 const EMPTY_TAG_FORM: TagEditorFormState = {
   title: '',
@@ -30,6 +31,7 @@ export function useTagEditor(params: {
   isAnalyzingFiles: boolean
 }) {
   const { jobs, setJobs, playingJobId, stopPlayback, isConverting, isAnalyzingFiles } = params
+  const { tr } = useI18n()
   const [tagEditorOpen, setTagEditorOpen] = useState(false)
   const [tagEditorJobId, setTagEditorJobId] = useState<string | null>(null)
   const [tagEditorLoading, setTagEditorLoading] = useState(false)
@@ -127,13 +129,13 @@ export function useTagEditor(params: {
         })
         genreInitialValueRef.current = (tags.genre ?? '').trim()
       } catch (e) {
-        const message = e instanceof Error ? e.message : 'Не удалось загрузить теги'
+        const message = e instanceof Error ? e.message : tr('Не удалось загрузить теги', 'Could not load tags')
         setTagEditorError(message)
       } finally {
         setTagEditorLoading(false)
       }
     },
-    [jobs],
+    [jobs, tr],
   )
 
   const onSaveTags = useCallback(async () => {
@@ -171,6 +173,7 @@ export function useTagEditor(params: {
             artist: updated.artist ?? null,
             title: updated.title ?? null,
             rating: updated.rating ?? null,
+            genre: updated.genre ?? null,
             analysisBpm: updated.bpm ?? null,
             analysisCamelotKey: updated.initialKey ?? null,
           }
@@ -179,12 +182,12 @@ export function useTagEditor(params: {
 
       setTagEditorOpen(false)
     } catch (e) {
-      const message = e instanceof Error ? e.message : 'Не удалось сохранить теги'
+      const message = e instanceof Error ? e.message : tr('Не удалось сохранить теги', 'Could not save tags')
       setTagEditorError(message)
     } finally {
       setTagEditorSaving(false)
     }
-  }, [jobs, playingJobId, refreshCoverArt, setJobs, stopPlayback, tagEditorJobId, tagForm])
+  }, [jobs, playingJobId, refreshCoverArt, setJobs, stopPlayback, tagEditorJobId, tagForm, tr])
 
   const closeTagEditor = useCallback(() => {
     if (tagEditorSaving) return

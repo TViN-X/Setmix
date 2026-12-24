@@ -46,6 +46,9 @@
     "allow-analyze-track",
     "allow-save-track-analysis",
     "allow-take-key-segments",
+    "allow-get-genres-for-paths",
+    "allow-evaluate-set-transitions",
+    "allow-build-set",
     "allow-check-github-update",
     "allow-download-and-open-update",
     "allow-open-external-url"

@@ -1,8 +1,7 @@
 import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from 'react'
+import { LOCALE_STORAGE_KEY } from './locale'
 
 export type Locale = 'ru' | 'en'
-
-const LOCALE_STORAGE_KEY = 'setmix:locale:v1'
 
 function readInitialLocale(): Locale {
   try {

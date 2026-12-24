@@ -13,6 +13,8 @@ export interface FileInfo {
   tagCamelotKey?: string | null
   /** Оценка из тегов (rating / fmps_rating), если есть */
   tagRating?: string | null
+  /** Жанр из тегов, если есть */
+  tagGenre?: string | null
 }
 
 export async function getFileInfos(paths: string[]) {

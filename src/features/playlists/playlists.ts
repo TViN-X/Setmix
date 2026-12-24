@@ -15,6 +15,7 @@ export interface PlaylistTrack {
   analysisBpm?: string | null
   analysisCamelotKey?: string | null
   rating?: string | null
+  genre?: string | null
 }
 
 /** Сохранённый сет (как его отдаёт backend). */
@@ -33,6 +34,7 @@ export interface PlaylistFolder {
   name: string
   parentId?: string | null
   createdAt: number
+  tracks?: PlaylistTrack[]
 }
 
 export const MAX_PLAYLIST_NAME_LENGTH = 80
@@ -42,9 +44,9 @@ export function normalizePlaylistName(raw: string) {
 }
 
 /** Проверяет имя при создании/переименовании. Возвращает текст ошибки или null. */
-export function validatePlaylistName(raw: string): string | null {
+export function validatePlaylistName(raw: string, locale: 'ru' | 'en' = 'ru'): string | null {
   const name = normalizePlaylistName(raw)
-  if (!name) return 'Введите название сета'
+  if (!name) return locale === 'en' ? 'Enter a set name' : 'Введите название сета'
   return null
 }
 
@@ -60,33 +62,43 @@ export function playlistNameError(
   raw: string,
   existing: ReadonlyArray<Pick<Playlist, 'id' | 'name'>>,
   excludeId: string | null = null,
+  locale: 'ru' | 'en' = 'ru',
 ): string | null {
-  const base = validatePlaylistName(raw)
+  const base = validatePlaylistName(raw, locale)
   if (base) return base
   const key = nameKey(raw)
   if (existing.some((p) => p.id !== excludeId && nameKey(p.name) === key)) {
-    return 'Сет с таким названием уже существует'
+    return locale === 'en' ? 'A set with this name already exists' : 'Сет с таким названием уже существует'
   }
   return null
 }
 
 /** Уникальное имя для копии: «Название (копия)», «Название (копия 2)», … */
-export function uniqueCopyName(baseName: string, existing: ReadonlyArray<Pick<Playlist, 'name'>>) {
+export function uniqueCopyName(
+  baseName: string,
+  existing: ReadonlyArray<Pick<Playlist, 'name'>>,
+  locale: 'ru' | 'en' = 'ru',
+) {
+  const copyWord = locale === 'en' ? 'copy' : 'копия'
   const taken = new Set(existing.map((p) => nameKey(p.name)))
-  const candidate = normalizePlaylistName(`${baseName} (копия)`)
+  const candidate = normalizePlaylistName(`${baseName} (${copyWord})`)
   if (!taken.has(nameKey(candidate))) return candidate
   for (let i = 2; i < 1000; i++) {
-    const next = normalizePlaylistName(`${baseName} (копия ${i})`)
+    const next = normalizePlaylistName(`${baseName} (${copyWord} ${i})`)
     if (!taken.has(nameKey(next))) return next
   }
   return normalizePlaylistName(`${baseName} ${Date.now()}`)
 }
 
 /** Имя по умолчанию для нового сета: «Сет от 22.12» (с номером, если занято). */
-export function suggestPlaylistName(existing: ReadonlyArray<Pick<Playlist, 'name'>>, now: Date = new Date()) {
+export function suggestPlaylistName(
+  existing: ReadonlyArray<Pick<Playlist, 'name'>>,
+  now: Date = new Date(),
+  locale: 'ru' | 'en' = 'ru',
+) {
   const day = String(now.getDate()).padStart(2, '0')
   const month = String(now.getMonth() + 1).padStart(2, '0')
-  const base = `Сет от ${day}.${month}`
+  const base = locale === 'en' ? `Set ${day}.${month}` : `Сет от ${day}.${month}`
   const taken = new Set(existing.map((p) => nameKey(p.name)))
   if (!taken.has(nameKey(base))) return base
   for (let i = 2; i < 1000; i++) {
@@ -111,6 +123,7 @@ export function playlistTrackFromJob(job: Job): PlaylistTrack {
     analysisBpm: job.analysisBpm ?? null,
     analysisCamelotKey: job.analysisCamelotKey ?? null,
     rating: job.rating ?? null,
+    genre: job.genre ?? null,
   }
 }
 
@@ -126,6 +139,7 @@ export function jobFromPlaylistTrack(track: PlaylistTrack): Job {
     analysisBpm: track.analysisBpm ?? null,
     analysisCamelotKey: track.analysisCamelotKey ?? null,
     rating: track.rating ?? null,
+    genre: track.genre ?? null,
     status: 'queued',
     progressPercent: 0,
   }
@@ -166,6 +180,7 @@ export async function resolvePlaylistTracks(
         analysisBpm: info.tagBpm ?? track.analysisBpm ?? null,
         analysisCamelotKey: info.tagCamelotKey ?? track.analysisCamelotKey ?? null,
         rating: info.tagRating ?? track.rating ?? null,
+        genre: info.tagGenre ?? track.genre ?? null,
       }),
     )
   }
@@ -188,18 +203,26 @@ export function playlistDurationSeconds(playlist: Pick<Playlist, 'tracks'>) {
   )
 }
 
-const DATE_FORMAT = new Intl.DateTimeFormat('ru-RU', {
-  day: 'numeric',
-  month: 'short',
-  hour: '2-digit',
-  minute: '2-digit',
-})
+const DATE_FORMATS: Record<'ru' | 'en', Intl.DateTimeFormat> = {
+  ru: new Intl.DateTimeFormat('ru-RU', {
+    day: 'numeric',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+  }),
+  en: new Intl.DateTimeFormat('en-US', {
+    day: 'numeric',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+  }),
+}
 
 /** Дата изменения сета в локальном времени, например «22 дек., 16:40». */
-export function formatPlaylistDate(timestamp: number) {
+export function formatPlaylistDate(timestamp: number, locale: 'ru' | 'en' = 'ru') {
   if (!Number.isFinite(timestamp) || timestamp <= 0) return '—'
   try {
-    return DATE_FORMAT.format(new Date(timestamp))
+    return DATE_FORMATS[locale].format(new Date(timestamp))
   } catch {
     return '—'
   }
@@ -215,17 +238,20 @@ export function pluralRu(n: number, forms: [one: string, few: string, many: stri
   return forms[2]
 }
 
-export function tracksCountLabel(count: number) {
+export function tracksCountLabel(count: number, locale: 'ru' | 'en' = 'ru') {
+  if (locale === 'en') return `${count} ${count === 1 ? 'track' : 'tracks'}`
   return `${count} ${pluralRu(count, ['трек', 'трека', 'треков'])}`
 }
 
-export function totalDurationLabel(seconds: number) {
-  if (!Number.isFinite(seconds) || seconds <= 0) return '0 мин'
+export function totalDurationLabel(seconds: number, locale: 'ru' | 'en' = 'ru') {
+  const min = locale === 'en' ? 'min' : 'мин'
+  const hour = locale === 'en' ? 'h' : 'ч'
+  if (!Number.isFinite(seconds) || seconds <= 0) return `0 ${min}`
   const totalMinutes = Math.round(seconds / 60)
   const h = Math.floor(totalMinutes / 60)
   const m = totalMinutes % 60
-  if (h > 0) return `${h} ч ${m} мин`
-  return `${Math.max(1, totalMinutes)} мин`
+  if (h > 0) return `${h} ${hour} ${m} ${min}`
+  return `${Math.max(1, totalMinutes)} ${min}`
 }
 
 /** Сравнивает состояние таблицы с сохранённой версией сета для снимка «активного» сета. */
@@ -243,7 +269,8 @@ export function samePlaylistSnapshot(a: PlaylistTrack[], b: PlaylistTrack[]) {
       (x.title ?? null) !== (y.title ?? null) ||
       (x.analysisBpm ?? null) !== (y.analysisBpm ?? null) ||
       (x.analysisCamelotKey ?? null) !== (y.analysisCamelotKey ?? null) ||
-      (x.rating ?? null) !== (y.rating ?? null)
+      (x.rating ?? null) !== (y.rating ?? null) ||
+      (x.genre ?? null) !== (y.genre ?? null)
     ) {
       return false
     }

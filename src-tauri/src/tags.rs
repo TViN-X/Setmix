@@ -12,9 +12,25 @@ use lofty::picture::{MimeType, Picture, PictureType};
 use lofty::tag::items::popularimeter::{Popularimeter, StarRating};
 use lofty::tag::{Accessor, ItemKey, Tag, TagType};
 use lofty::read_from_path;
+use rayon::prelude::*;
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use tauri::AppHandle;
+
+/// Быстрое пакетное чтение жанра из тегов (для умного поиска по всей базе).
+#[tauri::command]
+pub fn get_genres_for_paths(paths: Vec<String>) -> HashMap<String, String> {
+  paths
+    .into_par_iter()
+    .filter_map(|p| {
+      let path = Path::new(&p);
+      let genre = read_lofty_tags(path)?.genre?;
+      let trimmed = genre.trim().to_string();
+      if trimmed.is_empty() { None } else { Some((p, trimmed)) }
+    })
+    .collect()
+}
 
 fn unique_path(path: PathBuf) -> PathBuf {
   if !path.exists() {

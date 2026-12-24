@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Setmix",
-  "version": "2.0.1",
+  "version": "2.2.0",
   "identifier": "com.tvin.setmix",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -25,10 +25,10 @@
       {
         "label": "main",
         "title": "Setmix",
-        "width": 1280,
-        "height": 720,
-        "minWidth": 1280,
-        "minHeight": 720,
+        "width": 1350,
+        "height": 800,
+        "minWidth": 1350,
+        "minHeight": 800,
         "backgroundColor": "#090D18",
         "theme": "Dark",
         "decorations": false,
@@ -62,5 +62,4 @@
     ]
   }
 }
-
 

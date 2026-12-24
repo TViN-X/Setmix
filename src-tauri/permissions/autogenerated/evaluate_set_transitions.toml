@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-evaluate-set-transitions"
+description = "Enables the evaluate_set_transitions command without any pre-configured scope."
+commands.allow = ["evaluate_set_transitions"]
+
+[[permission]]
+identifier = "deny-evaluate-set-transitions"
+description = "Denies the evaluate_set_transitions command without any pre-configured scope."
+commands.deny = ["evaluate_set_transitions"]

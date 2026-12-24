@@ -40,6 +40,8 @@ pub struct PlaylistFolder {
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub parent_id: Option<String>,
   pub created_at: u64,
+  #[serde(default)]
+  pub tracks: Vec<serde_json::Value>,
 }
 
 fn now_ms() -> u64 {
@@ -181,6 +183,9 @@ fn write_folders_in_dir(dir: &Path, folders: Vec<PlaylistFolder>) -> Result<Vec<
     f.name = normalize_name(&f.name)?;
     if let Some(pid) = f.parent_id.as_deref() {
       validate_id(pid)?;
+    }
+    if f.tracks.len() > MAX_TRACKS {
+      return Err(format!("Слишком много треков в папке (максимум {MAX_TRACKS})"));
     }
     if f.created_at == 0 {
       f.created_at = now_ms();

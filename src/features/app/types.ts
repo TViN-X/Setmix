@@ -15,6 +15,8 @@ export interface Job {
   // analysisLoudnessDb?: string | null
   /** Оценка 1–5 из тегов (и редактирование в таблице) */
   rating?: string | null
+  /** Жанр из тегов */
+  genre?: string | null
   status: 'queued' | 'running' | 'done' | 'error'
   progressPercent: number
   outputPath?: string

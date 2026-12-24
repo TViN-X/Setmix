@@ -86,6 +86,7 @@ pub fn parse_summary_tags(json: &serde_json::Value) -> FileSummary {
     artist: get(&["artist"]),
     title: get(&["title"]),
     tag_album: get(&["album"]),
+    tag_genre: get(&["genre"]),
     tag_bpm: bpm,
     tag_camelot_key: camelot_key,
     tag_rating: get(RATING_KEYS),
@@ -112,6 +113,7 @@ pub fn probe_file_summary(ffprobe_bin: &Path, input_path: &Path) -> FileSummary 
     if t.artist.is_some() { summary.artist = t.artist; }
     if t.title.is_some() { summary.title = t.title; }
     if t.album.is_some() { summary.tag_album = t.album; }
+    if t.genre.is_some() { summary.tag_genre = t.genre; }
     if let Some(bpm) = t.bpm.and_then(|b| parse_bpm_value(&b)) { summary.tag_bpm = Some(bpm); }
     if let Some(key) = t.initial_key.as_deref().and_then(key_to_camelot) { summary.tag_camelot_key = Some(key); }
     if t.rating.is_some() { summary.tag_rating = t.rating; }
@@ -311,6 +313,7 @@ fn file_info_from_summary(p: String, name: String, bytes: u64, summary: FileSumm
     artist: summary.artist,
     title: summary.title,
     tag_album: summary.tag_album,
+    tag_genre: summary.tag_genre,
     tag_bpm: summary.tag_bpm,
     tag_camelot_key: summary.tag_camelot_key,
     tag_rating: summary.tag_rating,

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-get-genres-for-paths"
+description = "Enables the get_genres_for_paths command without any pre-configured scope."
+commands.allow = ["get_genres_for_paths"]
+
+[[permission]]
+identifier = "deny-get-genres-for-paths"
+description = "Denies the get_genres_for_paths command without any pre-configured scope."
+commands.deny = ["get_genres_for_paths"]

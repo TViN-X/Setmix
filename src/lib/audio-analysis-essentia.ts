@@ -6,10 +6,12 @@ import {
   type WorkerAnalyzeResponse,
 } from '../workers/audio-analysis-protocol'
 import { yieldToMainThread } from './yield-main-thread'
+import { trStatic } from './locale'
 
 export type AudioAnalysisResult = {
   bpm: string | null
   camelotKey: string | null
+  keyConfidence?: number | null
 }
 
 type Pending = {
@@ -56,14 +58,14 @@ function createWorkerSlot(): WorkerSlot {
     pending.delete(msg.id)
     entry.slot.busy = Math.max(0, entry.slot.busy - 1)
     if (msg.type === 'result') {
-      entry.resolve({ bpm: msg.bpm, camelotKey: msg.camelotKey })
+      entry.resolve({ bpm: msg.bpm, camelotKey: msg.camelotKey, keyConfidence: msg.keyConfidence ?? null })
     } else {
       entry.reject(new Error(msg.message))
     }
   }
 
   worker.onerror = (event) => {
-    const error = new Error(event.message || 'Ошибка Web Worker анализа аудио')
+    const error = new Error(event.message || trStatic('Ошибка Web Worker анализа аудио', 'Audio analysis Web Worker error'))
     for (const [id, entry] of Array.from(pending.entries())) {
       if (entry.slot !== slot) continue
       pending.delete(id)
@@ -177,7 +179,7 @@ export async function analyzeAudioBpmAndCamelotKey(params: {
   const { inputPath, webAudioCtx, skipBpm = false } = params
   const url = convertFileSrc(inputPath)
   const response = await fetch(url)
-  if (!response.ok) throw new Error(`Не удалось прочитать файл (${response.status}): ${inputPath}`)
+  if (!response.ok) throw new Error(trStatic(`Не удалось прочитать файл (${response.status}): ${inputPath}`, `Could not read file (${response.status}): ${inputPath}`))
   const bytes = await response.arrayBuffer()
 
   const { mono, segments, sampleRate } = await withDecodeSlot(async () => {
@@ -202,7 +204,7 @@ export async function analyzeAudioBpmAndCamelotKey(params: {
 
 /** Завершает пул фоновых воркеров анализа. */
 export function disposeAudioAnalysisWorker() {
-  for (const entry of pending.values()) entry.reject(new Error('Анализ отменён: воркер остановлен'))
+  for (const entry of pending.values()) entry.reject(new Error(trStatic('Анализ отменён: воркер остановлен', 'Analysis cancelled: worker stopped')))
   pending.clear()
   for (const slot of workerPool) {
     slot.worker.terminate()

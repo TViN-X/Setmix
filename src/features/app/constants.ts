@@ -19,7 +19,7 @@ export const OUTPUT_FORMATS = [
   { value: 'wav', label: 'WAV' },
 ] as const
 
-export const QUALITY_BY_FORMAT: Record<string, { value: string; label: string }[]> = {
+export const QUALITY_BY_FORMAT: Record<string, { value: string; label: string; labelEn?: string }[]> = {
   mp3: [
     { value: '96', label: '96 kbps' },
     { value: '128', label: '128 kbps' },
@@ -43,10 +43,15 @@ export const QUALITY_BY_FORMAT: Record<string, { value: string; label: string }[
     { value: '256', label: '256 kbps' },
   ],
   flac: [
-    { value: '0', label: 'Уровень 0' },
-    { value: '5', label: 'Уровень 5' },
-    { value: '8', label: 'Уровень 8' },
-    { value: '12', label: 'Уровень 12' },
+    { value: '0', label: 'Уровень 0', labelEn: 'Level 0' },
+    { value: '5', label: 'Уровень 5', labelEn: 'Level 5' },
+    { value: '8', label: 'Уровень 8', labelEn: 'Level 8' },
+    { value: '12', label: 'Уровень 12', labelEn: 'Level 12' },
   ],
-  wav: [{ value: '0', label: 'Без потерь' }],
+  wav: [{ value: '0', label: 'Без потерь', labelEn: 'Lossless' }],
+}
+
+/** Подпись качества с учётом выбранного языка интерфейса. */
+export function qualityLabel(option: { label: string; labelEn?: string }, locale: 'ru' | 'en' = 'ru') {
+  return locale === 'en' ? (option.labelEn ?? option.label) : option.label
 }

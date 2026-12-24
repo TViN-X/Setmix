@@ -15,6 +15,7 @@ import { Button } from '../../components/ui/button'
 import { cn } from '../../lib/cn'
 import { formatDuration } from '../../lib/format'
 import { camelotKeyColors } from '../app/helpers'
+import { useI18n } from '../../lib/i18n'
 import {
   formatPlaylistDate,
   playlistDurationSeconds,
@@ -94,6 +95,7 @@ export function PlaylistLibraryModal({
   onDuplicate,
   onDelete,
 }: PlaylistLibraryModalProps) {
+  const { tr, locale } = useI18n()
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [search, setSearch] = useState('')
   const [pending, setPending] = useState<PendingAction>(null)
@@ -219,7 +221,7 @@ export function PlaylistLibraryModal({
 
   async function submitRename() {
     if (!selected || pending != null) return
-    const err = playlistNameError(renameValue, playlists, selected.id)
+    const err = playlistNameError(renameValue, playlists, selected.id, locale)
     if (err) {
       setRenameError(err)
       return
@@ -250,7 +252,7 @@ export function PlaylistLibraryModal({
       className="fixed inset-0 z-[245] grid place-items-center bg-black/55 backdrop-blur-sm"
       role="dialog"
       aria-modal
-      aria-label="Библиотека сетов"
+      aria-label={tr('Библиотека сетов', 'Set library')}
       onMouseDown={() => {
         if (!busy) onClose()
       }}
@@ -266,9 +268,9 @@ export function PlaylistLibraryModal({
               <Library className="h-5 w-5" />
             </div>
             <div>
-              <div className="text-base font-semibold">Библиотека сетов</div>
+              <div className="text-base font-semibold">{tr('Библиотека сетов', 'Set library')}</div>
               <div className="mt-0.5 text-xs text-[rgb(var(--muted))]">
-                Сохранённые сеты: {playlists.length}. Собирайте, сохраняйте и возвращайтесь к ним в любой момент.
+                {tr(`Сохранённые сеты: ${playlists.length}. Собирайте, сохраняйте и возвращайтесь к ним в любой момент.`, `Saved sets: ${playlists.length}. Build, save and return to them at any time.`)}
               </div>
             </div>
           </div>
@@ -277,8 +279,8 @@ export function PlaylistLibraryModal({
               type="button"
               onClick={onRefresh}
               disabled={busy || loading}
-              aria-label="Обновить библиотеку"
-              title="Обновить библиотеку"
+              aria-label={tr('Обновить библиотеку', 'Refresh library')}
+              title={tr('Обновить библиотеку', 'Refresh library')}
               className="grid h-8 w-8 place-items-center rounded-lg text-[rgb(var(--muted))] transition hover:bg-white/10 hover:text-[rgb(var(--fg))] disabled:opacity-40"
             >
               <RefreshCw className={cn('h-4 w-4', loading && 'animate-spin')} />
@@ -287,7 +289,7 @@ export function PlaylistLibraryModal({
               type="button"
               onClick={onClose}
               disabled={busy}
-              aria-label="Закрыть библиотеку"
+              aria-label={tr('Закрыть библиотеку', 'Close library')}
               className="grid h-8 w-8 place-items-center rounded-lg text-[rgb(var(--muted))] transition hover:bg-white/10 hover:text-[rgb(var(--fg))] disabled:opacity-40"
             >
               <X className="h-4 w-4" />
@@ -305,8 +307,8 @@ export function PlaylistLibraryModal({
                 <input
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Поиск по названию или трекам"
-                  aria-label="Поиск по библиотеке"
+                  placeholder={tr('Поиск по названию или трекам', 'Search by name or tracks')}
+                  aria-label={tr('Поиск по библиотеке', 'Search library')}
                   spellCheck={false}
                   className="h-9 w-full rounded-lg border border-[rgb(var(--border))]/60 bg-black/25 pl-8 pr-2 text-xs text-[rgb(var(--fg))] outline-none transition placeholder:text-[rgb(var(--muted))]/70 focus:border-[rgb(var(--accent))]/70 focus:ring-2 focus:ring-[rgb(var(--accent))]/20"
                 />
@@ -316,7 +318,7 @@ export function PlaylistLibraryModal({
               {loading ? (
                 <div className="flex items-center gap-2 px-2 py-6 text-xs text-[rgb(var(--muted))]">
                   <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
-                  Загружаю библиотеку…
+                  {tr('Загружаю библиотеку…', 'Loading library…')}
                 </div>
               ) : loadError ? (
                 <div className="rounded-xl border border-[rgb(var(--danger))]/40 bg-[rgb(var(--danger))]/10 p-3 text-xs text-[rgb(var(--danger))]">
@@ -324,14 +326,14 @@ export function PlaylistLibraryModal({
                 </div>
               ) : playlists.length === 0 ? (
                 <div className="rounded-xl border border-dashed border-[rgb(var(--border))]/70 p-4 text-center">
-                  <div className="text-xs font-medium text-[rgb(var(--fg))]">Библиотека пуста</div>
+                  <div className="text-xs font-medium text-[rgb(var(--fg))]">{tr('Библиотека пуста', 'Library is empty')}</div>
                   <div className="mt-1 text-[11px] leading-snug text-[rgb(var(--muted))]">
-                    Соберите треки в таблице и нажмите «Сохранить сет» на правой панели — сохранённые сеты появятся здесь.
+                    {tr('Соберите треки в таблице и нажмите «Сохранить сет» на правой панели — сохранённые сеты появятся здесь.', 'Add tracks to the table and click “Save set” in the right panel — saved sets will appear here.')}
                   </div>
                 </div>
               ) : filtered.length === 0 ? (
                 <div className="px-2 py-6 text-center text-xs text-[rgb(var(--muted))]">
-                  Ничего не найдено по запросу «{search.trim()}».
+                  {tr(`Ничего не найдено по запросу «${search.trim()}».`, `Nothing found for “${search.trim()}”.`)}
                 </div>
               ) : (
                 filtered.map((playlist) => {
@@ -386,17 +388,17 @@ export function PlaylistLibraryModal({
                         </div>
                         {isActive ? (
                           <span className="shrink-0 rounded-md border border-emerald-400/35 bg-emerald-400/10 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
-                            {activeIsDirty ? 'есть изменения' : 'в работе'}
+                            {activeIsDirty ? tr('есть изменения', 'modified') : tr('в работе', 'open')}
                           </span>
                         ) : null}
                       </div>
                       <div className="mt-1 flex items-center gap-1.5 pl-[22px] text-[11px] text-[rgb(var(--muted))]">
-                        <span>{tracksCountLabel(playlist.tracks.length)}</span>
+                        <span>{tracksCountLabel(playlist.tracks.length, locale)}</span>
                         <span className="opacity-50">·</span>
-                        <span>{totalDurationLabel(playlistDurationSeconds(playlist))}</span>
+                        <span>{totalDurationLabel(playlistDurationSeconds(playlist), locale)}</span>
                       </div>
                       <div className="mt-0.5 pl-[22px] text-[11px] text-[rgb(var(--muted))]/80">
-                        Изменён {formatPlaylistDate(playlist.updatedAt)}
+                        {tr(`Изменён ${formatPlaylistDate(playlist.updatedAt, locale)}`, `Modified ${formatPlaylistDate(playlist.updatedAt, locale)}`)}
                       </div>
                     </div>
                   )
@@ -413,11 +415,11 @@ export function PlaylistLibraryModal({
                   <div className="mx-auto grid h-14 w-14 place-items-center rounded-2xl border border-dashed border-[rgb(var(--border))]/80 text-[rgb(var(--muted))]">
                     <ListMusic className="h-6 w-6" />
                   </div>
-                  <div className="mt-3 text-sm font-medium text-[rgb(var(--fg))]">Выберите сет из списка</div>
+                  <div className="mt-3 text-sm font-medium text-[rgb(var(--fg))]">{tr('Выберите сет из списка', 'Select a set from the list')}</div>
                   <div className="mt-1 text-xs text-[rgb(var(--muted))]">
                     {playlists.length === 0
-                      ? 'Сохранённых сетов пока нет.'
-                      : 'Здесь появятся треки и действия с выбранным сетом.'}
+                      ? tr('Сохранённых сетов пока нет.', 'No saved sets yet.')
+                      : tr('Здесь появятся треки и действия с выбранным сетом.', 'Tracks and actions for the selected set will appear here.')}
                   </div>
                 </div>
               </div>
@@ -433,7 +435,7 @@ export function PlaylistLibraryModal({
                       }}
                     >
                       <label htmlFor="playlist-rename-input" className="text-[11px] font-medium text-[rgb(var(--muted))]">
-                        Новое название
+                        {tr('Новое название', 'New name')}
                       </label>
                       <div className="mt-1 flex items-center gap-2">
                         <input
@@ -461,7 +463,7 @@ export function PlaylistLibraryModal({
                           className="h-10 bg-[rgb(var(--accent))] text-white hover:brightness-110"
                         >
                           {busySpinner(pending === 'rename')}
-                          Сохранить
+                          {tr('Сохранить', 'Save')}
                         </Button>
                         <Button
                           type="button"
@@ -471,14 +473,14 @@ export function PlaylistLibraryModal({
                           onClick={() => setRenaming(false)}
                           className="h-10"
                         >
-                          Отмена
+                          {tr('Отмена', 'Cancel')}
                         </Button>
                       </div>
                       {renameError ? (
                         <div className="mt-1.5 text-xs text-[rgb(var(--danger))]">{renameError}</div>
                       ) : (
                         <div className="mt-1.5 text-[11px] text-[rgb(var(--muted))]">
-                          Название не должно совпадать с другими сетами библиотеки.
+                          {tr('Название не должно совпадать с другими сетами библиотеки.', 'The name must be unique within the library.')}
                         </div>
                       )}
                     </form>
@@ -489,14 +491,14 @@ export function PlaylistLibraryModal({
                           {selected.name}
                         </div>
                         <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-[rgb(var(--muted))]">
-                          <span>{tracksCountLabel(selected.tracks.length)}</span>
+                          <span>{tracksCountLabel(selected.tracks.length, locale)}</span>
                           <span className="opacity-50">·</span>
-                          <span>{totalDurationLabel(selectedDuration)}</span>
+                          <span>{totalDurationLabel(selectedDuration, locale)}</span>
                           <span className="opacity-50">·</span>
-                          <span>Изменён {formatPlaylistDate(selected.updatedAt)}</span>
+                          <span>{tr(`Изменён ${formatPlaylistDate(selected.updatedAt, locale)}`, `Modified ${formatPlaylistDate(selected.updatedAt, locale)}`)}</span>
                           {isSelectedActive ? (
                             <span className="rounded-md border border-emerald-400/35 bg-emerald-400/10 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
-                              открыт в таблице
+                              {tr('открыт в таблице', 'open in the table')}
                             </span>
                           ) : null}
                         </div>
@@ -506,8 +508,7 @@ export function PlaylistLibraryModal({
 
                   {isSelectedActive && activeIsDirty && !renaming ? (
                     <div className="mt-3 rounded-xl border border-amber-400/40 bg-amber-400/[0.08] px-3 py-2 text-[11px] leading-snug text-amber-200/90">
-                      В таблице есть изменения, которых нет в сохранённой версии этого сета. Нажмите «Сохранить изменения», чтобы
-                      записать их, или «Загрузить», чтобы вернуться к сохранённой версии.
+                      {tr('В таблице есть изменения, которых нет в сохранённой версии этого сета. Нажмите «Сохранить изменения», чтобы записать их, или «Загрузить», чтобы вернуться к сохранённой версии.', 'The table has changes not present in the saved version of this set. Click “Save changes” to write them, or “Load” to return to the saved version.')}
                     </div>
                   ) : null}
 
@@ -521,13 +522,11 @@ export function PlaylistLibraryModal({
                   {/* Confirmations */}
                   {confirm === 'load' ? (
                     <div className="mt-3 rounded-xl border border-amber-400/45 bg-amber-400/[0.08] p-3">
-                      <div className="text-xs font-semibold text-[rgb(var(--fg))]">Заменить таблицу треками сета?</div>
+                      <div className="text-xs font-semibold text-[rgb(var(--fg))]">{tr('Заменить таблицу треками сета?', 'Replace the table with this set’s tracks?')}</div>
                       <div className="mt-1 text-[11px] leading-snug text-[rgb(var(--muted))]">
                         {jobsCount > 0
-                          ? `В таблице сейчас ${tracksCountLabel(jobsCount)}${
-                              activeIsDirty && activePlaylistId != null ? ', часть изменений не сохранена' : ', они не сохранены в этом сете'
-                            }. Загрузка «${selected.name}» заменит таблицу — несохранённые изменения будут потеряны.`
-                          : `Таблица будет заполнена треками сета «${selected.name}».`}
+                          ? tr(`В таблице сейчас ${tracksCountLabel(jobsCount, locale)}${activeIsDirty && activePlaylistId != null ? ', часть изменений не сохранена' : ', они не сохранены в этом сете'}. Загрузка «${selected.name}» заменит таблицу — несохранённые изменения будут потеряны.`, `The table currently has ${tracksCountLabel(jobsCount, locale)}${activeIsDirty && activePlaylistId != null ? ', some changes are not saved' : ', not saved in this set'}. Loading “${selected.name}” will replace the table — unsaved changes will be lost.`)
+                          : tr(`Таблица будет заполнена треками сета «${selected.name}».`, `The table will be filled with tracks from “${selected.name}”.`)}
                       </div>
                       <div className="mt-3 flex gap-2">
                         <Button
@@ -537,7 +536,7 @@ export function PlaylistLibraryModal({
                           disabled={pending != null}
                           onClick={() => setConfirm(null)}
                         >
-                          Отмена
+                          {tr('Отмена', 'Cancel')}
                         </Button>
                         <Button
                           size="sm"
@@ -546,7 +545,7 @@ export function PlaylistLibraryModal({
                           onClick={() => void performLoad()}
                         >
                           {busySpinner(pending === 'load')}
-                          Загрузить и заменить
+                          {tr('Загрузить и заменить', 'Load and replace')}
                         </Button>
                       </div>
                     </div>
@@ -554,10 +553,9 @@ export function PlaylistLibraryModal({
 
                   {confirm === 'overwrite' ? (
                     <div className="mt-3 rounded-xl border border-amber-400/45 bg-amber-400/[0.08] p-3">
-                      <div className="text-xs font-semibold text-[rgb(var(--fg))]">Заменить треки сета текущей таблицей?</div>
+                      <div className="text-xs font-semibold text-[rgb(var(--fg))]">{tr('Заменить треки сета текущей таблицей?', 'Replace this set’s tracks with the current table?')}</div>
                       <div className="mt-1 text-[11px] leading-snug text-[rgb(var(--muted))]">
-                        Сохранённый состав сета «{selected.name}» ({tracksCountLabel(selected.tracks.length)}) будет заменён на текущие{' '}
-                        {tracksCountLabel(jobsCount)}. Название и дата создания сета сохранятся.
+                        {tr(`Сохранённый состав сета «${selected.name}» (${tracksCountLabel(selected.tracks.length, locale)}) будет заменён на текущие ${tracksCountLabel(jobsCount, locale)}. Название и дата создания сета сохранятся.`, `The saved contents of “${selected.name}” (${tracksCountLabel(selected.tracks.length, locale)}) will be replaced with the current ${tracksCountLabel(jobsCount, locale)}. The set name and creation date are kept.`)}
                       </div>
                       <div className="mt-3 flex gap-2">
                         <Button
@@ -567,7 +565,7 @@ export function PlaylistLibraryModal({
                           disabled={pending != null}
                           onClick={() => setConfirm(null)}
                         >
-                          Отмена
+                          {tr('Отмена', 'Cancel')}
                         </Button>
                         <Button
                           size="sm"
@@ -576,7 +574,7 @@ export function PlaylistLibraryModal({
                           onClick={() => void performSave()}
                         >
                           {busySpinner(pending === 'save')}
-                          Заменить треки
+                          {tr('Заменить треки', 'Replace tracks')}
                         </Button>
                       </div>
                     </div>
@@ -584,9 +582,9 @@ export function PlaylistLibraryModal({
 
                   {confirm === 'delete' ? (
                     <div className="mt-3 rounded-xl border border-[rgb(var(--danger))]/50 bg-[rgb(var(--danger))]/10 p-3">
-                      <div className="text-xs font-semibold text-[rgb(var(--fg))]">Удалить сет «{selected.name}»?</div>
+                      <div className="text-xs font-semibold text-[rgb(var(--fg))]">{tr(`Удалить сет «${selected.name}»?`, `Delete the set “${selected.name}”?`)}</div>
                       <div className="mt-1 text-[11px] leading-snug text-[rgb(var(--muted))]">
-                        Сет будет удалён из библиотеки без возможности восстановления. Аудиофайлы на диске не затрагиваются.
+                        {tr('Сет будет удалён из библиотеки без возможности восстановления. Аудиофайлы на диске не затрагиваются.', 'The set will be deleted from the library permanently. Audio files on disk are not affected.')}
                       </div>
                       <div className="mt-3 flex gap-2">
                         <Button
@@ -596,7 +594,7 @@ export function PlaylistLibraryModal({
                           disabled={pending != null}
                           onClick={() => setConfirm(null)}
                         >
-                          Отмена
+                          {tr('Отмена', 'Cancel')}
                         </Button>
                         <Button
                           size="sm"
@@ -605,7 +603,7 @@ export function PlaylistLibraryModal({
                           onClick={() => void performDelete()}
                         >
                           {busySpinner(pending === 'delete')}
-                          Удалить сет
+                          {tr('Удалить сет', 'Delete set')}
                         </Button>
                       </div>
                     </div>
@@ -625,11 +623,11 @@ export function PlaylistLibraryModal({
                           }
                         }}
                         disabled={busy || loading}
-                        title={loadNeedsConfirm ? 'Текущая таблица будет заменена — потребуется подтверждение' : 'Загрузить треки сета в таблицу'}
+                        title={loadNeedsConfirm ? tr('Текущая таблица будет заменена — потребуется подтверждение', 'The current table will be replaced — confirmation required') : tr('Загрузить треки сета в таблицу', 'Load the set’s tracks into the table')}
                         className="h-9 rounded-xl bg-[linear-gradient(160deg,#5866f2,#2dd4bf)] text-white shadow-[0_12px_22px_rgba(37,99,235,0.35),inset_0_0_0_1px_rgba(255,255,255,0.34)] ring-1 ring-white/35 transition-all hover:brightness-110 active:translate-y-[1px] disabled:opacity-50"
                       >
                         {busySpinner(pending === 'load')}
-                        {isSelectedActive ? 'Загрузить сохранённую версию' : 'Загрузить в таблицу'}
+                        {isSelectedActive ? tr('Загрузить сохранённую версию', 'Load saved version') : tr('Загрузить в таблицу', 'Load into table')}
                       </Button>
 
                       {isSelectedActive ? (
@@ -640,10 +638,10 @@ export function PlaylistLibraryModal({
                           disabled={busy || !activeIsDirty || jobsCount === 0}
                           title={
                             jobsCount === 0
-                              ? 'В таблице нет треков'
+                              ? tr('В таблице нет треков', 'No tracks in the table')
                               : !activeIsDirty
-                                ? 'Текущая таблица совпадает с сохранённым сетом'
-                                : 'Записать изменения таблицы в этот сет'
+                                ? tr('Текущая таблица совпадает с сохранённым сетом', 'The current table matches the saved set')
+                                : tr('Записать изменения таблицы в этот сет', 'Write table changes to this set')
                           }
                           className={cn(
                             'h-9 rounded-xl border-[rgb(var(--accent))]/40 bg-[rgb(var(--accent))]/16 text-[rgb(var(--fg))] hover:bg-[rgb(var(--accent))]/26',
@@ -652,11 +650,11 @@ export function PlaylistLibraryModal({
                         >
                           {busySpinner(pending === 'save' || savingId === selected.id)}
                           <Save className="h-4 w-4" />
-                          Сохранить изменения
+                          {tr('Сохранить изменения', 'Save changes')}
                         </Button>
                       ) : (
                         <span className="self-center text-[11px] text-[rgb(var(--muted))]">
-                          Чтобы изменить этот сет, сначала загрузите его в таблицу.
+                          {tr('Чтобы изменить этот сет, сначала загрузите его в таблицу.', 'To edit this set, load it into the table first.')}
                         </span>
                       )}
 
@@ -668,19 +666,19 @@ export function PlaylistLibraryModal({
                         className="h-9 rounded-xl border-[rgb(var(--border))]/70 bg-black/20 hover:bg-white/10"
                       >
                         <Pencil className="h-4 w-4" />
-                        Переименовать
+                        {tr('Переименовать', 'Rename')}
                       </Button>
                       <Button
                         variant="secondary"
                         size="sm"
                         onClick={() => void performDuplicate()}
                         disabled={busy}
-                        title="Создать копию сета с тем же составом треков"
+                        title={tr('Создать копию сета с тем же составом треков', 'Create a copy of this set with the same tracks')}
                         className="h-9 rounded-xl border-[rgb(var(--border))]/70 bg-black/20 hover:bg-white/10"
                       >
                         {busySpinner(pending === 'duplicate')}
                         <Copy className="h-4 w-4" />
-                        Дублировать
+                        {tr('Дублировать', 'Duplicate')}
                       </Button>
                       <Button
                         variant="secondary"
@@ -694,7 +692,7 @@ export function PlaylistLibraryModal({
                       >
                         {busySpinner(pending === 'delete' || deletingId === selected.id)}
                         <Trash2 className="h-4 w-4" />
-                        Удалить
+                        {tr('Удалить', 'Delete')}
                       </Button>
                     </div>
                   ) : null}
@@ -702,15 +700,15 @@ export function PlaylistLibraryModal({
                   {/* Tracks */}
                   <div className="mt-5 flex items-center justify-between">
                     <div className="text-xs font-semibold uppercase tracking-wide text-[rgb(var(--muted))]">
-                      Треки сета <span className="text-[rgb(var(--fg))]">({selected.tracks.length})</span>
+                      {tr('Треки сета', 'Set tracks')} <span className="text-[rgb(var(--fg))]">({selected.tracks.length})</span>
                     </div>
                     {isSelectedActive && jobsCount > 0 ? (
-                      <div className="text-[11px] text-[rgb(var(--muted))]">В таблице сейчас: {jobsCount}</div>
+                      <div className="text-[11px] text-[rgb(var(--muted))]">{tr(`В таблице сейчас: ${jobsCount}`, `Currently in table: ${jobsCount}`)}</div>
                     ) : null}
                   </div>
                   {selected.tracks.length === 0 ? (
                     <div className="mt-2 rounded-xl border border-dashed border-[rgb(var(--border))]/70 p-5 text-center text-xs text-[rgb(var(--muted))]">
-                      В этом сете пока нет треков. Добавьте треки в таблицу и нажмите «Сохранить текущий сет».
+                      {tr('В этом сете пока нет треков. Добавьте треки в таблицу и нажмите «Сохранить текущий сет».', 'This set has no tracks yet. Add tracks to the table and click “Save current set”.')}
                     </div>
                   ) : (
                     <div className="mt-2 space-y-1">
@@ -768,8 +766,8 @@ export function PlaylistLibraryModal({
                 </div>
 
                 <div className="flex shrink-0 items-center justify-between gap-2 border-t border-[rgb(var(--border))]/60 px-5 py-2.5 text-[11px] text-[rgb(var(--muted))]">
-                  <span>Создан {formatPlaylistDate(selected.createdAt)}</span>
-                  <span>Сеты хранятся на этом компьютере, аудиофайлы остаются на своих местах</span>
+                  <span>{tr(`Создан ${formatPlaylistDate(selected.createdAt, locale)}`, `Created ${formatPlaylistDate(selected.createdAt, locale)}`)}</span>
+                  <span>{tr('Сеты хранятся на этом компьютере, аудиофайлы остаются на своих местах', 'Sets are stored on this computer; audio files stay in place')}</span>
                 </div>
               </>
             )}

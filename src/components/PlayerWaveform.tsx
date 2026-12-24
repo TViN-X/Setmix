@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { cn } from '../lib/cn'
 import { formatDuration } from '../lib/format'
+import { useI18n } from '../lib/i18n'
 import { yieldToMainThread } from '../lib/yield-main-thread'
 
 const WAVEFORM_BAR_COUNT = 520
@@ -78,6 +79,7 @@ type PlayerWaveformProps = {
 }
 
 export function PlayerWaveform({ audioUrl, currentTime, duration, onSeek, className }: PlayerWaveformProps) {
+  const { tr } = useI18n()
   const wrapRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const [peaks, setPeaks] = useState<Float32Array | null>(null)
@@ -309,7 +311,7 @@ export function PlayerWaveform({ audioUrl, currentTime, duration, onSeek, classN
       }}
       onPointerCancel={() => setDragging(false)}
       role="slider"
-      aria-label="Позиция воспроизведения"
+      aria-label={tr('Позиция воспроизведения', 'Playback position')}
       aria-valuenow={Math.round(currentTime)}
       aria-valuemin={0}
       aria-valuemax={Math.round(duration)}
@@ -328,7 +330,7 @@ export function PlayerWaveform({ audioUrl, currentTime, duration, onSeek, classN
     >
       {loading ? (
         <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center text-xs text-white/40">
-          Загрузка волны…
+          {tr('Загрузка волны…', 'Loading waveform…')}
         </div>
       ) : null}
       {hoverRel != null && duration > 0 && !loading ? (

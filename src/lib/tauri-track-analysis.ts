@@ -6,6 +6,20 @@ export interface CuePoint {
   color: string
 }
 
+export interface TrackFeatures {
+  energyBody: number
+  energyIntro: number
+  energyOutro: number
+  energyCurve: number[]
+  grooveFingerprint: number[]
+  lufsIntegrated: number
+  tempoConfidence: number
+  keyConfidence?: number | null
+  timbreVector?: number[]
+  introBars?: number | null
+  outroBars?: number | null
+}
+
 export interface TrackAnalysis {
   path: string
   version: number
@@ -21,6 +35,7 @@ export interface TrackAnalysis {
   /** base64: [low, mid, high] × N (0..127), 150 бинов/сек */
   waveform: string
   binsPerSecond: number
+  features?: TrackFeatures | null
 }
 
 export async function getTrackAnalysis(path: string): Promise<TrackAnalysis | null> {
@@ -31,11 +46,15 @@ export async function analyzeTrack(
   path: string,
   bpmHint?: number | null,
   force?: boolean,
+  bpmMin?: number | null,
+  bpmMax?: number | null,
 ): Promise<TrackAnalysis> {
   return invoke<TrackAnalysis>('analyze_track', {
     path,
     bpmHint: bpmHint ?? null,
     force: force ?? false,
+    bpmMin: bpmMin ?? null,
+    bpmMax: bpmMax ?? null,
   })
 }
 

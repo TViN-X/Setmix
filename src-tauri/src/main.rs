@@ -8,6 +8,7 @@ mod ffmpeg;
 mod models;
 mod playlists;
 mod probe;
+mod set_builder;
 mod splash;
 mod tags;
 mod tasks;
@@ -39,6 +40,7 @@ fn main() {
       splash::dismiss_splash_window,
       tags::get_file_tags,
       tags::set_file_tags,
+      tags::get_genres_for_paths,
       playlists::list_playlists,
       playlists::save_playlist,
       playlists::delete_playlist,
@@ -49,6 +51,8 @@ fn main() {
       analysis::analyze_track,
       analysis::save_track_analysis,
       analysis::take_key_segments,
+      set_builder::evaluate_set_transitions,
+      set_builder::build_set,
       updater::check_github_update,
       updater::download_and_open_update,
       updater::open_external_url

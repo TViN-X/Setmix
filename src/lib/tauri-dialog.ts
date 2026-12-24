@@ -1,4 +1,5 @@
 import { open } from '@tauri-apps/plugin-dialog'
+import { trStatic } from './locale'
 
 export async function pickAudioFiles() {
   const selected = await open({
@@ -18,7 +19,7 @@ export async function pickAudioFiles() {
 export async function pickCoverImage() {
   const selected = await open({
     multiple: false,
-    filters: [{ name: 'Обложка', extensions: ['jpg', 'jpeg', 'png'] }],
+    filters: [{ name: trStatic('Обложка', 'Cover'), extensions: ['jpg', 'jpeg', 'png'] }],
   })
   if (typeof selected !== 'string') return null
   return selected

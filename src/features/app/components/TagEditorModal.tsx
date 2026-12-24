@@ -4,6 +4,7 @@ import { ImagePlus, LoaderCircle, PenLine, RefreshCw, Star, Trash2, X } from 'lu
 import { Button } from '../../../components/ui/button'
 import { pickCoverImage } from '../../../lib/tauri-dialog'
 import { STATIC_GENRES } from '../constants'
+import { useI18n } from '../../../lib/i18n'
 import type { TagEditorFormState } from '../types'
 
 type TagEditorModalProps = {
@@ -37,6 +38,7 @@ export function TagEditorModal({
   onDismiss,
   onSave,
 }: TagEditorModalProps) {
+  const { tr } = useI18n()
   if (!open) return null
 
   const hasCover = Boolean(tagForm.coverPath)
@@ -54,7 +56,7 @@ export function TagEditorModal({
 
   return (
     <div
-      className="fixed inset-0 z-[240] grid place-items-center bg-black/50 backdrop-blur-sm"
+      className="fixed inset-0 z-[240] grid place-items-center bg-black/65 backdrop-blur-sm"
       role="dialog"
       aria-modal
       onMouseDown={() => {
@@ -62,16 +64,16 @@ export function TagEditorModal({
       }}
     >
       <div
-        className="max-h-[94vh] w-[min(600px,94vw)] overflow-y-auto rounded-2xl border border-[rgb(var(--accent))]/35 bg-[linear-gradient(160deg,rgba(10,14,25,0.96),rgba(14,20,33,0.92))] p-5 shadow-[0_20px_60px_rgba(2,6,23,0.55)]"
+        className="max-h-[94vh] w-[min(600px,94vw)] overflow-y-auto rounded-2xl border border-white/[0.12] bg-[#0d111a]/96 p-5 shadow-[0_24px_64px_rgba(0,0,0,0.75)] backdrop-blur-xl"
         onMouseDown={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-4">
           <div>
             <div className="flex items-center gap-2">
               <PenLine className="h-4 w-4 text-[rgb(var(--accent))]" />
-              <div className="text-base font-semibold">Редактор тегов</div>
+              <div className="text-base font-semibold">{tr('Редактор тегов', 'Tag editor')}</div>
             </div>
-            <div className="mt-1 text-xs text-[rgb(var(--muted))]">Изменения сохраняются в исходный файл</div>
+            <div className="mt-1 text-xs text-[rgb(var(--muted))]">{tr('Изменения сохраняются в исходный файл', 'Changes are saved to the original file')}</div>
           </div>
           <Button
             type="button"
@@ -90,7 +92,7 @@ export function TagEditorModal({
         {loading ? (
           <div className="mt-4 flex items-center gap-2 text-sm text-[rgb(var(--muted))]">
             <LoaderCircle className="h-4 w-4 animate-spin text-[rgb(var(--accent))]" />
-            <span>Загрузка тегов…</span>
+            <span>{tr('Загрузка тегов…', 'Loading tags…')}</span>
           </div>
         ) : (
           <div className="mt-4 space-y-3">
@@ -100,7 +102,7 @@ export function TagEditorModal({
                   <img
                     key={previewCover}
                     src={convertFileSrc(previewCover)}
-                    alt="Обложка альбома"
+                    alt={tr('Обложка альбома', 'Album cover')}
                     className="h-full w-full object-cover"
                     draggable={false}
                   />
@@ -110,17 +112,17 @@ export function TagEditorModal({
               </div>
               <div className="min-w-0 flex-1 space-y-2">
                 <div>
-                  <div className="text-xs font-medium text-[rgb(var(--fg))]">Обложка альбома</div>
+                  <div className="text-xs font-medium text-[rgb(var(--fg))]">{tr('Обложка альбома', 'Album cover')}</div>
                   <p className="mt-1 text-xs leading-relaxed text-[rgb(var(--muted))]">
                     {tagForm.coverUnsupported
-                      ? 'Формат WAV не хранит встроенные обложки. Доступно редактирование остальных тегов.'
+                      ? tr('Формат WAV не хранит встроенные обложки. Доступно редактирование остальных тегов.', 'WAV files cannot store embedded covers. Other tags can still be edited.')
                       : tagForm.coverChanged
                         ? tagForm.coverDraft
-                          ? 'Новое изображение будет встроено после сохранения.'
-                          : 'Обложка будет удалена из файла после сохранения.'
+                          ? tr('Новое изображение будет встроено после сохранения.', 'The new image will be embedded after saving.')
+                          : tr('Обложка будет удалена из файла после сохранения.', 'The cover will be removed from the file after saving.')
                         : hasCover
-                          ? 'Обложка из файла. Можно заменить или удалить.'
-                          : 'Нет обложки. Добавьте изображение JPG или PNG.'}
+                          ? tr('Обложка из файла. Можно заменить или удалить.', 'Cover from the file. You can replace or remove it.')
+                          : tr('Нет обложки. Добавьте изображение JPG или PNG.', 'No cover. Add a JPG or PNG image.')}
                   </p>
                 </div>
                 {!tagForm.coverUnsupported ? (
@@ -134,7 +136,7 @@ export function TagEditorModal({
                       onClick={() => void selectCover()}
                     >
                       {previewCover ? <RefreshCw className="h-3.5 w-3.5" /> : <ImagePlus className="h-3.5 w-3.5" />}
-                      {previewCover ? 'Заменить' : 'Выбрать изображение'}
+                      {previewCover ? tr('Заменить', 'Replace') : tr('Выбрать изображение', 'Choose image')}
                     </Button>
                     {tagForm.coverDraft || (hasCover && tagForm.coverChanged) ? (
                       <Button
@@ -151,7 +153,7 @@ export function TagEditorModal({
                           }))
                         }
                       >
-                        {tagForm.coverDraft ? 'Убрать' : 'Вернуть исходную'}
+                        {tagForm.coverDraft ? tr('Убрать', 'Remove') : tr('Вернуть исходную', 'Restore original')}
                       </Button>
                     ) : null}
                     {hasCover && previewCover ? (
@@ -161,8 +163,8 @@ export function TagEditorModal({
                         size="sm"
                         className="h-8 px-2 text-xs text-[rgb(var(--danger))] hover:bg-red-500/10"
                         disabled={saving}
-                        title="Удалить обложку — сохранение запишет изменение в файл"
-                        aria-label="Удалить обложку"
+                        title={tr('Удалить обложку — сохранение запишет изменение в файл', 'Remove cover — saving will write the change to the file')}
+                        aria-label={tr('Удалить обложку', 'Remove cover')}
                         onClick={() =>
                           setTagForm((current) => ({ ...current, coverDraft: null, coverChanged: true }))
                         }
@@ -176,7 +178,7 @@ export function TagEditorModal({
             </div>
             <div className="grid grid-cols-2 gap-3">
               <label className="space-y-1.5 text-xs text-[rgb(var(--muted))]">
-                Имя
+                {tr('Название', 'Title')}
                 <input
                   value={tagForm.title}
                   onChange={(e) => setTagForm((cur) => ({ ...cur, title: e.target.value }))}
@@ -185,7 +187,7 @@ export function TagEditorModal({
                 />
               </label>
               <label className="space-y-1.5 text-xs text-[rgb(var(--muted))]">
-                Исполнитель
+                {tr('Исполнитель', 'Artist')}
                 <input
                   value={tagForm.artist}
                   onChange={(e) => setTagForm((cur) => ({ ...cur, artist: e.target.value }))}
@@ -195,7 +197,7 @@ export function TagEditorModal({
               </label>
             </div>
             <label className="space-y-1.5 text-xs text-[rgb(var(--muted))]">
-              Альбом
+              {tr('Альбом', 'Album')}
               <input
                 value={tagForm.album}
                 onChange={(e) => setTagForm((cur) => ({ ...cur, album: e.target.value }))}
@@ -204,7 +206,7 @@ export function TagEditorModal({
               />
             </label>
             <label className="space-y-1.5 text-xs text-[rgb(var(--muted))]">
-              Жанр
+              {tr('Жанр', 'Genre')}
               <div className="relative">
                 <input
                   value={tagForm.genre}
@@ -215,7 +217,7 @@ export function TagEditorModal({
                   onFocus={() => setGenreDropdownOpen(true)}
                   onBlur={() => window.setTimeout(() => setGenreDropdownOpen(false), 120)}
                   className="w-full rounded-lg border border-[rgb(var(--border))]/55 bg-black/20 px-3 py-2 text-sm text-[rgb(var(--fg))] outline-none focus:border-[rgb(var(--accent))]/60"
-                  placeholder="Введите жанр"
+                  placeholder={tr('Введите жанр', 'Enter genre')}
                   type="text"
                 />
                 {genreDropdownOpen ? (
@@ -229,7 +231,7 @@ export function TagEditorModal({
                         setTagForm((cur) => ({ ...cur, genre: '' }))
                       }}
                     >
-                      Без жанра
+                      {tr('Без жанра', 'No genre')}
                     </button>
                     {(() => {
                       const q = tagForm.genre.trim().toLowerCase()
@@ -261,7 +263,7 @@ export function TagEditorModal({
 
             <div className="grid grid-cols-2 gap-3">
               <label className="space-y-1.5 text-xs text-[rgb(var(--muted))]">
-                Оценка
+                {tr('Оценка', 'Rating')}
                 {(() => {
                   const ratingNumber = Number(tagForm.rating)
                   const active = Number.isFinite(ratingNumber) ? Math.max(0, Math.min(5, Math.round(ratingNumber))) : 0
@@ -281,7 +283,7 @@ export function TagEditorModal({
                                   rating: cur.rating === String(n) ? '' : String(n),
                                 }))
                               }
-                              aria-label={`Оценка ${n}`}
+                              aria-label={tr(`Оценка ${n}`, `Rating ${n}`)}
                             >
                               <Star
                                 className="h-4 w-4"
@@ -294,7 +296,7 @@ export function TagEditorModal({
                           )
                         })}
                       </div>
-                      <span className="text-xs text-[rgb(var(--muted))]">{active > 0 ? `${active}/5` : 'Без оценки'}</span>
+                      <span className="text-xs text-[rgb(var(--muted))]">{active > 0 ? `${active}/5` : tr('Без оценки', 'Unrated')}</span>
                     </div>
                   )
                 })()}
@@ -315,7 +317,7 @@ export function TagEditorModal({
                 value={tagForm.initialKey}
                 onChange={(e) => setTagForm((cur) => ({ ...cur, initialKey: e.target.value }))}
                 className="w-full rounded-lg border border-[rgb(var(--border))]/55 bg-black/20 px-3 py-2 text-sm text-[rgb(var(--fg))] outline-none focus:border-[rgb(var(--accent))]/60"
-                placeholder="например 8B"
+                placeholder={tr('например 8B', 'e.g. 8B')}
                 type="text"
               />
             </label>
@@ -336,7 +338,7 @@ export function TagEditorModal({
                 }}
                 className="h-10 px-4"
               >
-                Отмена
+                {tr('Отмена', 'Cancel')}
               </Button>
               <Button
                 type="button"
@@ -344,7 +346,7 @@ export function TagEditorModal({
                 disabled={saving}
                 className="h-10 px-4 bg-[rgb(var(--accent))] text-white hover:brightness-110"
               >
-                {saving ? 'Сохраняю…' : 'Сохранить'}
+                {saving ? tr('Сохраняю…', 'Saving…') : tr('Сохранить', 'Save')}
               </Button>
             </div>
           </div>

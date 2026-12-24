@@ -514,9 +514,9 @@ export function BeatGridEditorModal({
 
   const requestClose = useCallback(() => {
     if (saving) return
-    if (dirty && !window.confirm('Есть несохранённые изменения сетки. Закрыть без сохранения?')) return
+    if (dirty && !window.confirm(tr('Есть несохранённые изменения сетки. Закрыть без сохранения?', 'There are unsaved grid changes. Close without saving?'))) return
     onClose()
-  }, [dirty, saving, onClose])
+  }, [dirty, saving, onClose, tr])
 
   // ---- клавиатура ----
   useEffect(() => {
@@ -1032,7 +1032,7 @@ export function BeatGridEditorModal({
       className="flex h-full min-h-0 flex-col bg-[#080b11] text-[#e5e7eb]"
       role="dialog"
       aria-modal="true"
-      aria-label="Редактор сетки"
+      aria-label={tr('Редактор сетки', 'Beat grid editor')}
     >
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
         {/* Заголовок студии */}
@@ -1072,12 +1072,12 @@ export function BeatGridEditorModal({
           <div className="flex items-center gap-2">
             {savedFlash ? (
               <span className="rounded-full border border-emerald-400/30 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-medium text-emerald-300">
-                Сохранено
+                {tr('Сохранено', 'Saved')}
               </span>
             ) : null}
             {dirty ? (
               <span className="rounded-full border border-amber-400/30 bg-amber-500/15 px-2.5 py-1 text-[11px] font-medium text-amber-300">
-                Есть изменения
+                {tr('Есть изменения', 'Unsaved changes')}
               </span>
             ) : null}
             <button
@@ -1086,7 +1086,7 @@ export function BeatGridEditorModal({
               onClick={requestClose}
             >
               <X className="h-3.5 w-3.5" />
-              Закрыть
+              {tr('Закрыть', 'Close')}
             </button>
             <Button
               size="sm"
@@ -1095,7 +1095,7 @@ export function BeatGridEditorModal({
               disabled={saving || !analysis || busy !== null}
             >
               <Save className="h-3.5 w-3.5" />
-              {saving ? 'Сохранение…' : 'Сохранить'}
+              {saving ? tr('Сохранение…', 'Saving…') : tr('Сохранить', 'Save')}
             </Button>
           </div>
         </header>
@@ -1111,7 +1111,7 @@ export function BeatGridEditorModal({
           {busy ? (
             <div className="flex h-[320px] flex-col items-center justify-center gap-3 rounded-xl border border-white/[0.08] bg-[#06080c] text-white/70">
               <LoaderCircle className="h-7 w-7 animate-spin text-sky-400" />
-              <div className="text-sm">{busy === 'analyzing' ? 'Анализ трека: биты и волна…' : 'Загрузка анализа…'}</div>
+              <div className="text-sm">{busy === 'analyzing' ? tr('Анализ трека: биты и волна…', 'Analyzing track: beats and waveform…') : tr('Загрузка анализа…', 'Loading analysis…')}</div>
             </div>
           ) : analysis && bins ? (
             <div className="flex flex-col gap-3">
@@ -1152,7 +1152,7 @@ export function BeatGridEditorModal({
                   }`}
                 >
                   {playing ? <Pause className="h-3.5 w-3.5 fill-current" /> : <Play className="h-3.5 w-3.5 fill-current" />}
-                  {playing ? 'Пауза' : 'Играть'}
+                  {playing ? tr('Пауза', 'Pause') : tr('Играть', 'Play')}
                 </button>
 
                 {/* LED-индикатор времени и такта */}
@@ -1162,7 +1162,7 @@ export function BeatGridEditorModal({
                   </span>
                   <span className="text-[11px] text-white/35">/ {fmtTime(durationMs)}</span>
                   <span className="h-3.5 w-px bg-white/10" />
-                  <span className="text-[11px] text-orange-300/90" title="Текущий такт и доля">
+                  <span className="text-[11px] text-orange-300/90" title={tr('Текущий такт и доля', 'Current bar and beat')}>
                     BAR {currentBar}.{currentBeatInBar}
                   </span>
                 </div>
@@ -1173,14 +1173,14 @@ export function BeatGridEditorModal({
                     type="button"
                     onClick={() => zoomBy(1)}
                     disabled={zoomLevel >= ZOOM_LEVELS}
-                    title="Отдалить на одну ступень"
+                    title={tr('Отдалить на одну ступень', 'Zoom out one step')}
                     className="grid h-8 w-8 place-items-center text-white/75 transition hover:bg-white/10 hover:text-white disabled:opacity-35"
                   >
                     <Minus className="h-3.5 w-3.5" />
                   </button>
                   <span
                     className="min-w-[3.2rem] border-x border-white/[0.06] px-2 text-center font-mono text-[11px] text-white/70 tabular-nums"
-                    title="Уровень масштаба: 1 — максимальное приближение, 7 — максимальное отдаление"
+                    title={tr('Уровень масштаба: 1 — максимальное приближение, 7 — максимальное отдаление', 'Zoom level: 1 — closest, 7 — farthest')}
                   >
                     {zoomLevel} / {ZOOM_LEVELS}
                   </span>
@@ -1188,7 +1188,7 @@ export function BeatGridEditorModal({
                     type="button"
                     onClick={() => zoomBy(-1)}
                     disabled={zoomLevel <= 1}
-                    title="Приблизить на одну ступень"
+                    title={tr('Приблизить на одну ступень', 'Zoom in one step')}
                     className="grid h-8 w-8 place-items-center text-white/75 transition hover:bg-white/10 hover:text-white disabled:opacity-35"
                   >
                     <Plus className="h-3.5 w-3.5" />
@@ -1198,7 +1198,7 @@ export function BeatGridEditorModal({
                     onClick={resetZoom}
                     className="h-8 border-l border-white/[0.06] px-2.5 text-[11px] font-medium text-white/75 transition hover:bg-white/10 hover:text-white"
                   >
-                    Весь трек
+                    {tr('Весь трек', 'Whole track')}
                   </button>
                 </div>
 
@@ -1211,7 +1211,7 @@ export function BeatGridEditorModal({
                       ? 'border-sky-400/40 bg-sky-500/15 text-sky-200'
                       : 'border-white/[0.08] bg-black/25 text-white/55 hover:bg-white/[0.06] hover:text-white/80'
                   }`}
-                  title="Привязка cue к ближайшей доле сетки"
+                  title={tr('Привязка cue к ближайшей доле сетки', 'Snap cue to the nearest beat on the grid')}
                 >
                   <Magnet className="h-3.5 w-3.5" />
                   Snap
@@ -1220,7 +1220,7 @@ export function BeatGridEditorModal({
                 {/* Яркость сетки */}
                 <div
                   className="flex items-center gap-2 rounded-lg border border-white/[0.08] bg-black/25 px-2.5 py-1.5"
-                  title="Яркость (контрастность) сетки бит"
+                  title={tr('Яркость (контрастность) сетки бит', 'Beat grid brightness (contrast)')}
                 >
                   <Grid3x3 className="h-3.5 w-3.5 text-amber-300/80" />
                   <input
@@ -1230,7 +1230,7 @@ export function BeatGridEditorModal({
                     step={1}
                     value={gridBrightness}
                     onChange={(e) => setGridBrightness(Number(e.target.value))}
-                    aria-label="Яркость сетки"
+                    aria-label={tr('Яркость сетки', 'Grid brightness')}
                     className="no-window-drag h-1 w-[5rem] cursor-pointer appearance-none rounded-full bg-white/15 [&::-webkit-slider-thumb]:h-3 [&::-webkit-slider-thumb]:w-3 [&::-webkit-slider-thumb]:cursor-pointer [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-amber-300"
                   />
                   <span className="w-7 text-right font-mono text-[10px] text-white/55 tabular-nums">
@@ -1241,13 +1241,13 @@ export function BeatGridEditorModal({
                 {/* Громкость справа */}
                 <div
                   className="ml-auto flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-black/25 px-2 py-1"
-                  title="Громкость прослушивания"
+                  title={tr('Громкость прослушивания', 'Preview volume')}
                 >
                   <button
                     type="button"
                     className="grid h-6 w-6 place-items-center rounded text-white/70 transition hover:bg-white/10 hover:text-white"
                     onClick={onToggleMute}
-                    aria-label={volume <= 0 ? 'Включить звук' : 'Выключить звук'}
+                    aria-label={volume <= 0 ? tr('Включить звук', 'Unmute') : tr('Выключить звук', 'Mute')}
                   >
                     {volume <= 0 ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
                   </button>
@@ -1258,7 +1258,7 @@ export function BeatGridEditorModal({
                     step={0.01}
                     value={volume}
                     onChange={(e) => onVolumeChange(Number(e.target.value))}
-                    aria-label="Громкость"
+                    aria-label={tr('Громкость', 'Volume')}
                     className="no-window-drag h-1 w-[5.5rem] cursor-pointer appearance-none rounded-full bg-white/15 [&::-webkit-slider-thumb]:h-3 [&::-webkit-slider-thumb]:w-3 [&::-webkit-slider-thumb]:cursor-pointer [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-sky-400"
                   />
                   <span className="w-8 text-right font-mono text-[10px] text-white/55 tabular-nums">
@@ -1382,28 +1382,28 @@ export function BeatGridEditorModal({
                         onClick={() => nudgeFirstBeat(-10)}
                         className="h-8 px-2 font-mono text-[11px] text-white/80 transition hover:bg-white/10"
                       >
-                        −10 мс
+                        {tr('−10 мс', '−10 ms')}
                       </button>
                       <button
                         type="button"
                         onClick={() => nudgeFirstBeat(10)}
                         className="h-8 border-l border-white/[0.06] px-2 font-mono text-[11px] text-white/80 transition hover:bg-white/10"
                       >
-                        +10 мс
+                        {tr('+10 мс', '+10 ms')}
                       </button>
                       <button
                         type="button"
                         onClick={() => nudgeFirstBeat(-beatMs)}
                         className="h-8 border-l border-white/[0.06] px-2 font-mono text-[11px] text-white/80 transition hover:bg-white/10"
                       >
-                        −1 бит
+                        {tr('−1 бит', '−1 beat')}
                       </button>
                       <button
                         type="button"
                         onClick={() => nudgeFirstBeat(beatMs)}
                         className="h-8 border-l border-white/[0.06] px-2 font-mono text-[11px] text-white/80 transition hover:bg-white/10"
                       >
-                        +1 бит
+                        {tr('+1 бит', '+1 beat')}
                       </button>
                     </div>
                     <button
@@ -1425,7 +1425,7 @@ export function BeatGridEditorModal({
                       {tr('Смещение:', 'Offset:')}{' '}
                       <span className={Math.abs(firstBeatDelta) > 0.1 ? 'text-amber-300' : 'text-white/90'}>
                         {firstBeatDelta >= 0 ? '+' : ''}
-                        {firstBeatDelta.toFixed(1)} мс
+                        {firstBeatDelta.toFixed(1)} {tr('мс', 'ms')}
                       </span>
                     </span>
                   </div>
@@ -1453,7 +1453,7 @@ export function BeatGridEditorModal({
                         disabled={!selectedCue}
                         onClick={() => clearHotCue(selectedSlot)}
                         className="inline-flex h-7 items-center gap-1 rounded-md border border-white/10 bg-white/[0.04] px-2 text-[11px] text-white/65 transition hover:border-red-400/40 hover:bg-red-500/15 hover:text-red-200 disabled:opacity-35"
-                        title="Удалить выбранный Cue"
+                        title={tr('Удалить выбранный Cue', 'Delete selected Cue')}
                       >
                         <Trash2 className="h-3 w-3" />
                       </button>
@@ -1469,7 +1469,7 @@ export function BeatGridEditorModal({
                         <button
                           key={slot}
                           type="button"
-                          title={cue ? 'Клик — прыжок на cue, перетаскивание на волне — перемещение, ПКМ — удалить' : 'Выбрать слот'}
+                          title={cue ? tr('Клик — прыжок на cue, перетаскивание на волне — перемещение, ПКМ — удалить', 'Click to jump to cue, drag on the waveform to move, right-click to delete') : tr('Выбрать слот', 'Select slot')}
                           onClick={() => {
                             setSelectedSlot(slot)
                             if (cue) seek(cue.positionMs)
@@ -1507,7 +1507,7 @@ export function BeatGridEditorModal({
                             </span>
                             {cue ? (
                               <span className="font-mono text-[9px] uppercase text-white/35 opacity-0 transition group-hover:opacity-100">
-                                ПКМ×
+                                {tr('ПКМ×', 'RMB×')}
                               </span>
                             ) : null}
                           </div>
@@ -1557,7 +1557,7 @@ export function BeatGridEditorModal({
                 </span>
                 <span className="inline-flex items-center gap-1">
                   <kbd className="rounded border border-white/15 bg-white/[0.05] px-1.5 py-0.5 font-mono text-[10px] text-white/70">←/→</kbd>
-                  ±1 бит
+                  {tr('±1 бит', '±1 beat')}
                 </span>
                 <span className="inline-flex items-center gap-1">
                   <kbd className="rounded border border-white/15 bg-white/[0.05] px-1.5 py-0.5 font-mono text-[10px] text-white/70">Q</kbd>
@@ -1565,21 +1565,21 @@ export function BeatGridEditorModal({
                 </span>
                 <span className="inline-flex items-center gap-1">
                   <kbd className="rounded border border-white/15 bg-white/[0.05] px-1.5 py-0.5 font-mono text-[10px] text-white/70">W</kbd>
-                  выбранный cue
+                  {tr('выбранный cue', 'selected cue')}
                 </span>
                 <span className="inline-flex items-center gap-1">
                   <kbd className="rounded border border-white/15 bg-white/[0.05] px-1.5 py-0.5 font-mono text-[10px] text-white/70">1–8</kbd>
-                  слот cue
+                  {tr('слот cue', 'cue slot')}
                 </span>
                 <span className="inline-flex items-center gap-1">
-                  <kbd className="rounded border border-white/15 bg-white/[0.05] px-1.5 py-0.5 font-mono text-[10px] text-white/70">Колесо</kbd>
-                  зум вокруг курсора
+                  <kbd className="rounded border border-white/15 bg-white/[0.05] px-1.5 py-0.5 font-mono text-[10px] text-white/70">{tr('Колесо', 'Wheel')}</kbd>
+                  {tr('зум вокруг курсора', 'zoom around cursor')}
                 </span>
               </div>
             </div>
           ) : !busy && !error ? (
             <div className="flex h-[240px] items-center justify-center rounded-xl border border-white/[0.08] bg-[#06080c] text-sm text-white/50">
-              Нет данных анализа
+              {tr('Нет данных анализа', 'No analysis data')}
             </div>
           ) : null}
         </div>

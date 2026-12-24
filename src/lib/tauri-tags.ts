@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core'
+import { trStatic } from './locale'
 
 export interface FileTags {
   title?: string | null
@@ -99,7 +100,7 @@ export async function getFileTags(path: string) {
     return mergePreferPrimary(fileTags, fallback)
   } catch {
     if (fallback) return fallback
-    throw new Error('Не удалось прочитать теги файла')
+    throw new Error(trStatic('Не удалось прочитать теги файла', 'Could not read file tags'))
   }
 }
 

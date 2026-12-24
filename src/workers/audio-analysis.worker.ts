@@ -5,6 +5,7 @@
  */
 import essentiaWasmUrl from 'essentia.js/dist/essentia-wasm.web.wasm?url'
 import type { WorkerAnalyzeRequest, WorkerAnalyzeResponse } from './audio-analysis-protocol'
+import { trStatic } from '../lib/locale'
 
 type EssentiaVector = { delete?: () => void }
 type RhythmResult = { bpm?: number | string; confidence?: number | string; delete?: () => void }
@@ -60,10 +61,10 @@ async function getEssentia(): Promise<EssentiaInstance> {
     const wasmFactory = wasmExports.EssentiaWASM ?? wasmExports.default ?? wasmExports.wasmFactory
 
     if (typeof EssentiaClass !== 'function') {
-      throw new Error('Не удалось загрузить essentia.js-core (нет default export класса)')
+      throw new Error(trStatic('Не удалось загрузить essentia.js-core (нет default export класса)', 'Could not load essentia.js-core (no default class export)'))
     }
     if (typeof wasmFactory !== 'function') {
-      throw new Error('Не удалось загрузить essentia-wasm.web (не найден factory/constructor)')
+      throw new Error(trStatic('Не удалось загрузить essentia-wasm.web (не найден factory/constructor)', 'Could not load essentia-wasm.web (factory/constructor not found)'))
     }
 
     const maybe = (wasmFactory as (opts: { locateFile: (fileName: string) => string }) => unknown)({
@@ -209,7 +210,13 @@ function analyzeMono(essentia: EssentiaInstance, req: WorkerAnalyzeRequest) {
     }
   }
 
-  return { bpm: bestBpm, camelotKey: bestCamelotKey, segmentsAnalyzed, decodedSeconds: mono.length / Math.max(1, sampleRate) }
+  return {
+    bpm: bestBpm,
+    camelotKey: bestCamelotKey,
+    keyConfidence: bestKeyStrength >= 0 ? Math.min(1, Math.max(0, bestKeyStrength)) : null,
+    segmentsAnalyzed,
+    decodedSeconds: mono.length / Math.max(1, sampleRate),
+  }
 }
 
 self.onmessage = async (event: MessageEvent<WorkerAnalyzeRequest>) => {
@@ -222,13 +229,19 @@ self.onmessage = async (event: MessageEvent<WorkerAnalyzeRequest>) => {
     const essentia = await getEssentia()
     const result = analyzeMono(essentia, req)
     if (result.bpm == null && result.camelotKey == null && result.decodedSeconds > 1) {
-      throw new Error(`Essentia: не удалось определить BPM/Key (декодировано ~${result.decodedSeconds.toFixed(1)}s)`)
+      throw new Error(
+        trStatic(
+          `Essentia: не удалось определить BPM/Key (декодировано ~${result.decodedSeconds.toFixed(1)}s)`,
+          `Essentia: could not determine BPM/Key (decoded ~${result.decodedSeconds.toFixed(1)}s)`,
+        ),
+      )
     }
     respond({
       type: 'result',
       id: req.id,
       bpm: result.bpm,
       camelotKey: result.camelotKey,
+      keyConfidence: result.keyConfidence,
       segmentsAnalyzed: result.segmentsAnalyzed,
       decodedSeconds: result.decodedSeconds,
     })

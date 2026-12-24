@@ -106,6 +106,28 @@ pub struct CuePoint {
   pub color: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackFeatures {
+  pub energy_body: f32,
+  pub energy_intro: f32,
+  pub energy_outro: f32,
+  #[serde(default)]
+  pub energy_curve: Vec<f32>,
+  #[serde(default)]
+  pub groove_fingerprint: Vec<f32>,
+  pub lufs_integrated: f32,
+  pub tempo_confidence: f32,
+  #[serde(default)]
+  pub key_confidence: Option<f32>,
+  #[serde(default)]
+  pub timbre_vector: Vec<f32>,
+  #[serde(default)]
+  pub intro_bars: Option<f32>,
+  #[serde(default)]
+  pub outro_bars: Option<f32>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TrackAnalysis {
@@ -124,6 +146,8 @@ pub struct TrackAnalysis {
   /// base64 от массива байтов [low, mid, high] × N (0..127), 150 бинов/сек.
   pub waveform: String,
   pub bins_per_second: u32,
+  #[serde(default)]
+  pub features: Option<TrackFeatures>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -499,25 +523,74 @@ fn half_phase_ratio(smooth: &[f64], frame_rate: f64, bpm: f64, bins: usize) -> f
   half_peak / main_peak
 }
 
+const DEFAULT_BPM_MIN: f64 = 70.0;
+const DEFAULT_BPM_MAX: f64 = 192.0;
+
+/// Нормализует пользовательский диапазон BPM; возвращает `(min, max, is_custom)`.
+fn normalize_bpm_range(bpm_min: Option<f64>, bpm_max: Option<f64>) -> (f64, f64, bool) {
+  let lo_raw = bpm_min.filter(|v| v.is_finite() && *v >= 40.0 && *v <= 240.0);
+  let hi_raw = bpm_max.filter(|v| v.is_finite() && *v >= 50.0 && *v <= 250.0);
+  let (lo, hi) = match (lo_raw, hi_raw) {
+    (Some(a), Some(b)) if b >= a + 10.0 => (a, b),
+    (Some(a), Some(b)) => (a.min(b), (a.max(b)).max(a.min(b) + 20.0).min(250.0)),
+    (Some(a), None) => (a, (a * 2.0).clamp(a + 20.0, 250.0)),
+    (None, Some(b)) => ((b * 0.5).clamp(40.0, b - 20.0), b),
+    (None, None) => (DEFAULT_BPM_MIN, DEFAULT_BPM_MAX),
+  };
+  let is_custom =
+    (lo - DEFAULT_BPM_MIN).abs() > 1.0 || (hi - DEFAULT_BPM_MAX).abs() > 1.0;
+  (lo, hi, is_custom)
+}
+
+struct TempoAnalysis {
+  bpm: f64,
+  phase_ms: f64,
+  beat_contrast: f64,
+  frame_rate: f64,
+  sub_env: Vec<f64>,
+  mid_env: Vec<f64>,
+  high_env: Vec<f64>,
+  full_env: Vec<f64>,
+}
+
 /// Оценка темпа и фазы по многополосной onset-огибающей нулевой фазы.
 /// Хорошо работает и на прямом бите (House/Techno/Trance 115–145 BPM),
 /// и на быстрых ломаных ритмах (Drum & Bass 160–185 BPM).
-fn detect_tempo_and_phase(samples: &[f32], sr: u32, bpm_hint: Option<f64>) -> (f64, f64) {
+fn detect_tempo_and_phase(
+  samples: &[f32],
+  sr: u32,
+  bpm_hint: Option<f64>,
+  bpm_min: Option<f64>,
+  bpm_max: Option<f64>,
+) -> TempoAnalysis {
+  let (range_min, range_max, is_custom_range) = normalize_bpm_range(bpm_min, bpm_max);
   let sr_f = f64::from(sr.max(1));
   let hop = 128usize;
   let frames = samples.len() / hop;
+  let frame_rate = sr_f / hop as f64;
   if frames < 64 {
-    return (120.0, 0.0);
+    return TempoAnalysis {
+      bpm: (0.5 * (range_min + range_max)).clamp(range_min, range_max),
+      phase_ms: 0.0,
+      beat_contrast: 1.0,
+      frame_rate,
+      sub_env: Vec::new(),
+      mid_env: Vec::new(),
+      high_env: Vec::new(),
+      full_env: Vec::new(),
+    };
   }
 
-  // Фильтр нулевой фазы для бочки (< 180 Гц) — без групповой задержки.
+  // Фильтры нулевой фазы для бочки (< 180 Гц) и саб-тела бочки (< 140 Гц) — без групповой задержки.
   let kick_sig = zero_phase_lp(samples, 180.0, 0.707, sr_f);
+  let sub_sig = zero_phase_lp(samples, 140.0, 0.707, sr_f);
   let mut bp_mid_hi = Biquad::new("bp", 1800.0, 0.707, sr_f);
   let mut bp_mid_lo = Biquad::new("bp", 250.0, 0.707, sr_f);
   let mut hp_hi = Biquad::new("hp", 2000.0, 0.707, sr_f);
 
   let mut full_env = Vec::with_capacity(frames);
   let mut low_env = Vec::with_capacity(frames);
+  let mut sub_env = Vec::with_capacity(frames);
   let mut mid_env = Vec::with_capacity(frames);
   let mut high_env = Vec::with_capacity(frames);
 
@@ -526,21 +599,25 @@ fn detect_tempo_and_phase(samples: &[f32], sr: u32, bpm_hint: Option<f64>) -> (f
     let s1 = s0 + hop;
     let mut sf = 0.0f64;
     let mut sl = 0.0f64;
+    let mut ss = 0.0f64;
     let mut sm = 0.0f64;
     let mut sh = 0.0f64;
     for i in s0..s1 {
       let x = f64::from(samples[i]);
       let l = f64::from(kick_sig[i]);
+      let sb = f64::from(sub_sig[i]);
       let m = bp_mid_hi.process(x) - bp_mid_lo.process(x);
       let h = hp_hi.process(x);
       sf += x * x;
       sl += l * l;
+      ss += sb * sb;
       sm += m * m;
       sh += h * h;
     }
     let inv = 1.0 / hop as f64;
     full_env.push((sf * inv).sqrt());
     low_env.push((sl * inv).sqrt());
+    sub_env.push((ss * inv).sqrt());
     mid_env.push((sm * inv).sqrt());
     high_env.push((sh * inv).sqrt());
   }
@@ -568,14 +645,24 @@ fn detect_tempo_and_phase(samples: &[f32], sr: u32, bpm_hint: Option<f64>) -> (f
     full_smooth.clone()
   };
 
-  let frame_rate = sr_f / hop as f64;
-  let min_lag = ((frame_rate * 60.0 / 210.0).floor() as usize).max(2);
-  let max_lag = ((frame_rate * 60.0 / 40.0).ceil() as usize).min(frames / 2);
+  let corr_min_bpm = (range_max * 1.1).min(260.0);
+  let corr_max_bpm = (range_min * 0.6).max(35.0);
+  let min_lag = ((frame_rate * 60.0 / corr_min_bpm).floor() as usize).max(2);
+  let max_lag = ((frame_rate * 60.0 / corr_max_bpm).ceil() as usize).min(frames / 2);
   if max_lag <= min_lag {
-    return (120.0, 0.0);
+    return TempoAnalysis {
+      bpm: (0.5 * (range_min + range_max)).clamp(range_min, range_max),
+      phase_ms: 0.0,
+      beat_contrast: 1.0,
+      frame_rate,
+      sub_env,
+      mid_env,
+      high_env,
+      full_env,
+    };
   }
 
-  // Нормированная автокорреляция на широком диапазоне 40..210 BPM
+  // Нормированная автокорреляция
   let mean = mean_of(&comb_smooth);
   let var: f64 = comb_smooth.iter().map(|v| (v - mean) * (v - mean)).sum::<f64>().max(1e-12);
   let mut corr = vec![0.0f64; max_lag + 1];
@@ -597,10 +684,11 @@ fn detect_tempo_and_phase(samples: &[f32], sr: u32, bpm_hint: Option<f64>) -> (f
     corr[i0] * (1.0 - frac) + corr[i0 + 1] * frac
   };
 
-  // Многогармонический гребёночный отклик (L, 2L, 4L, 3L) + широкий DJ-приор
-  // под 115–145 BPM (House/Techno) и 160–182 BPM (Drum & Bass).
-  let search_min = ((frame_rate * 60.0 / 192.0).floor() as usize).max(min_lag);
-  let search_max = ((frame_rate * 60.0 / 70.0).ceil() as usize).min(max_lag);
+  // Многогармонический гребёночный отклик (L, 2L, 4L) внутри заданного диапазона BPM.
+  // Для дефолтного широкого диапазона используем мягкий DJ-приор (128 / 174),
+  // а для явно заданного пользователем диапазона — плоский (не мешаем выбору).
+  let search_min = ((frame_rate * 60.0 / range_max).floor() as usize).max(min_lag);
+  let search_max = ((frame_rate * 60.0 / range_min).ceil() as usize).min(max_lag);
   let mut lag_score = vec![0.0f64; max_lag + 1];
   for lag in search_min..=search_max {
     let lf = lag as f64;
@@ -608,9 +696,13 @@ fn detect_tempo_and_phase(samples: &[f32], sr: u32, bpm_hint: Option<f64>) -> (f
       + 0.85 * sample_corr(2.0 * lf)
       + 0.60 * sample_corr(4.0 * lf);
     let bpm = 60.0 * frame_rate / lf;
-    let p_house = (-0.5 * ((bpm - 128.0) / 26.0).powi(2)).exp();
-    let p_dnb = 0.96 * (-0.5 * ((bpm - 174.0) / 14.0).powi(2)).exp();
-    let prior = (0.35 + 0.65 * p_house.max(p_dnb)).clamp(0.35, 1.0);
+    let prior = if is_custom_range {
+      1.0
+    } else {
+      let p_house = (-0.5 * ((bpm - 128.0) / 26.0).powi(2)).exp();
+      let p_dnb = 0.96 * (-0.5 * ((bpm - 174.0) / 14.0).powi(2)).exp();
+      (0.35 + 0.65 * p_house.max(p_dnb)).clamp(0.35, 1.0)
+    };
     lag_score[lag] = comb * prior;
   }
 
@@ -632,12 +724,13 @@ fn detect_tempo_and_phase(samples: &[f32], sr: u32, bpm_hint: Option<f64>) -> (f
   }
 
   let mut bpm = 60.0 * frame_rate / lag_f;
-  while bpm < 70.0 {
+  while bpm < range_min {
     bpm *= 2.0;
   }
-  while bpm > 192.0 {
+  while bpm > range_max {
     bpm /= 2.0;
   }
+  bpm = bpm.clamp(range_min, range_max);
 
   // Трёхступенчатое уточнение BPM по контрасту фазовой гистограммы
   let (coarse_bpm, _) = refine_bpm(&comb_smooth, frame_rate, bpm, 2.0, 0.02, 64);
@@ -666,12 +759,11 @@ fn detect_tempo_and_phase(samples: &[f32], sr: u32, bpm_hint: Option<f64>) -> (f
   }
 
   // Разрешение половинного/двойного темпа (например, DnB 87 BPM → 174 BPM):
-  // если на фазе 0.5 стоит сильный снэйр (>= 45% основного пика) и удвоенный
-  // темп даёт хороший контраст сетки — выбираем двойной темп.
+  // делаем это только если удвоенный темп входит в заданный диапазон.
   if (74.0..=96.0).contains(&bpm) {
     let hp_ratio = half_phase_ratio(&comb_smooth, frame_rate, bpm, 64);
     let dbl = bpm * 2.0;
-    if hp_ratio >= 0.45 && dbl <= 192.0 {
+    if hp_ratio >= 0.45 && dbl <= range_max {
       let (dc, _) = refine_bpm(&comb_smooth, frame_rate, dbl, 1.0, 0.02, 64);
       let (dm, _) = refine_bpm(&comb_smooth, frame_rate, dc, 0.05, 0.002, 96);
       let (mut df, mut d_score) = refine_bpm(&comb_smooth, frame_rate, dm, 0.004, 0.0002, 192);
@@ -683,7 +775,7 @@ fn detect_tempo_and_phase(samples: &[f32], sr: u32, bpm_hint: Option<f64>) -> (f
           d_score = dr_score;
         }
       }
-      if d_score >= 0.72 * best_score {
+      if d_score >= 0.72 * best_score && df >= range_min && df <= range_max {
         bpm = df;
         best_score = d_score;
       }
@@ -691,11 +783,10 @@ fn detect_tempo_and_phase(samples: &[f32], sr: u32, bpm_hint: Option<f64>) -> (f
   }
 
   // Разрешение ложного темпа 2/3 (классическая ошибка для DnB: 116 BPM вместо 174 BPM):
-  // если на `1.5 * bpm` (в зоне 159..190 BPM) контраст фазовой гистограммы выше,
-  // чем на текущем темпе — настоящий темп именно в 1.5 раза быстрее.
+  // только если `1.5 * bpm` входит в заданный диапазон.
   if (106.0..=126.0).contains(&bpm) {
     let sesqui = bpm * 1.5;
-    if sesqui <= 192.0 {
+    if sesqui <= range_max {
       let (sc, _) = refine_bpm(&comb_smooth, frame_rate, sesqui, 1.5, 0.02, 64);
       let (sm, _) = refine_bpm(&comb_smooth, frame_rate, sc, 0.05, 0.002, 96);
       let (mut sf, mut s_score) = refine_bpm(&comb_smooth, frame_rate, sm, 0.004, 0.0002, 192);
@@ -707,7 +798,7 @@ fn detect_tempo_and_phase(samples: &[f32], sr: u32, bpm_hint: Option<f64>) -> (f
           s_score = sr_score;
         }
       }
-      if s_score > best_score * 1.04 {
+      if s_score > best_score * 1.04 && sf >= range_min && sf <= range_max {
         bpm = sf;
         best_score = s_score;
       }
@@ -717,10 +808,10 @@ fn detect_tempo_and_phase(samples: &[f32], sr: u32, bpm_hint: Option<f64>) -> (f
   // Проверка bpm_hint (не даём «шумной» дробной подсказке перезаписать ровную сетку)
   if let Some(hint) = bpm_hint.filter(|v| v.is_finite() && *v > 0.0) {
     let mut h = hint;
-    while h < 70.0 {
+    while h < range_min {
       h *= 2.0;
     }
-    while h > 192.0 {
+    while h > range_max {
       h /= 2.0;
     }
     let (hint_raw_score, _) = fold_beat_profile(&comb_smooth, frame_rate, h, 192);
@@ -744,7 +835,7 @@ fn detect_tempo_and_phase(samples: &[f32], sr: u32, bpm_hint: Option<f64>) -> (f
     }
   }
 
-  // Точная фаза с нулевой задержкой: 72% низкочастотного кика + 28% комбинированной огибающей
+  // Точная фаза с нулевой задержкой + защита от захвата половины бита (off-beat bass) и wrap-around у 0 мс.
   let phase_env: Vec<f64> = if has_kick_band {
     let nl = 1.0 / m_low.max(1e-9);
     (0..frames)
@@ -754,23 +845,136 @@ fn detect_tempo_and_phase(samples: &[f32], sr: u32, bpm_hint: Option<f64>) -> (f
     full_smooth
   };
 
-  let (_, raw_phase_ms) = fold_beat_profile(&phase_env, frame_rate, bpm, 192);
+  let phase_ms = detect_beat_phase_ms(&phase_env, &sub_env, has_kick_band, frame_rate, sr_f, hop, bpm);
+  TempoAnalysis {
+    bpm,
+    phase_ms,
+    beat_contrast: best_score.max(1.0),
+    frame_rate,
+    sub_env,
+    mid_env,
+    high_env,
+    full_env,
+  }
+}
+
+/// Находит фазу первого бита в мс:
+/// - складывает onset-огибающую `phase_env` и линейную саб-мощность `sub_env^2` (< 140 Гц);
+/// - при наличии бочки проверяет противоположную половину бита (±55 мс) и переключается,
+///   если линейная мощность тела кика там заметно выше (> 1.45×), устраняя лок на off-beat бас;
+/// - убирает wrap-around у 0 мс (если фаза оказалась в пределах 20 мс от `beat_ms`, возвращает `0.0`).
+fn detect_beat_phase_ms(
+  phase_env: &[f64],
+  sub_env: &[f64],
+  has_kick_band: bool,
+  frame_rate: f64,
+  sr_f: f64,
+  hop: usize,
+  bpm: f64,
+) -> f64 {
+  if !(bpm.is_finite()) || bpm <= 0.0 || phase_env.is_empty() {
+    return 0.0;
+  }
+  let bins = 192usize;
   let beat_ms = 60_000.0 / bpm;
+  let period_frames = frame_rate * 60.0 / bpm;
+  if !(period_frames.is_finite()) || period_frames <= 0.0 {
+    return 0.0;
+  }
+
+  let mut h_ph = vec![0.0f64; bins];
+  let mut h_sub = vec![0.0f64; bins];
+  for (idx, &v) in phase_env.iter().enumerate() {
+    let phase = ((idx as f64) % period_frames) / period_frames;
+    let b = ((phase * bins as f64) as usize).min(bins - 1);
+    if v > 0.0 {
+      h_ph[b] += v;
+    }
+    if let Some(&sv) = sub_env.get(idx) {
+      h_sub[b] += sv * sv;
+    }
+  }
+
+  let mut sm_ph = vec![0.0f64; bins];
+  for i in 0..bins {
+    sm_ph[i] = h_ph[i] + 0.5 * h_ph[(i + bins - 1) % bins] + 0.5 * h_ph[(i + 1) % bins];
+  }
+
+  let mut bi = 0usize;
+  let mut peak = f64::NEG_INFINITY;
+  for (i, &v) in sm_ph.iter().enumerate() {
+    if v > peak {
+      peak = v;
+      bi = i;
+    }
+  }
+  if !(peak > 0.0) {
+    return 0.0;
+  }
+
+  if has_kick_band && !sub_env.is_empty() {
+    let body_win = ((120.0 / beat_ms) * bins as f64).round().max(4.0) as usize;
+    let body_power = |b_idx: usize| -> f64 {
+      let mut acc = 0.0f64;
+      for d in 0..body_win {
+        acc += h_sub[(b_idx + d) % bins];
+      }
+      acc / body_win as f64
+    };
+    let p_main = body_power(bi);
+    let opp_center = (bi + bins / 2) % bins;
+    let opp_rad = ((55.0 / beat_ms) * bins as f64).round().max(3.0) as usize;
+    let mut opp_idx = opp_center;
+    let mut opp_peak = f64::NEG_INFINITY;
+    for d in -(opp_rad as isize)..=(opp_rad as isize) {
+      let idx = (opp_center as isize + d).rem_euclid(bins as isize) as usize;
+      if sm_ph[idx] > opp_peak {
+        opp_peak = sm_ph[idx];
+        opp_idx = idx;
+      }
+    }
+    let p_opp = body_power(opp_idx);
+    if p_opp > p_main * 1.45 && sm_ph[opp_idx] >= 0.30 * sm_ph[bi] {
+      bi = opp_idx;
+    }
+  }
+
+  let a = sm_ph[(bi + bins - 1) % bins];
+  let b = sm_ph[bi];
+  let c = sm_ph[(bi + 1) % bins];
+  let denom = a - 2.0 * b + c;
+  let off = if denom.abs() > 1e-12 {
+    (0.5 * (a - c) / denom).clamp(-0.5, 0.5)
+  } else {
+    0.0
+  };
+  let raw_phase_ms = ((bi as f64 + off).rem_euclid(bins as f64)) / bins as f64 * beat_ms;
   let hop_half_ms = 0.5 * hop as f64 / sr_f * 1000.0;
-  let phase_ms = (raw_phase_ms - hop_half_ms).rem_euclid(beat_ms);
-  (bpm, phase_ms)
+  let mut phase_ms = (raw_phase_ms - hop_half_ms).rem_euclid(beat_ms);
+  if beat_ms - phase_ms <= 20.0 {
+    phase_ms = 0.0;
+  }
+  phase_ms
 }
 
 /// Определяет смещение сильной доли такта (Bar 1, Beat 1): `r ∈ {0, 1, 2, 3}`.
-/// Взвешивает признаки по их уверенности, чтобы плоский шум не перебивал чёткие
-/// структурные переходы; для быстрых треков (BPM >= 150, Drum & Bass) добавляет
-/// признак 2-step кика (бочка на 1-й доле, на 3-й — сдвинутая на 3.5).
-fn detect_downbeat_offset(waveform: &[[u8; 3]], bps: u32, bpm: f64, beat_phase_ms: f64) -> usize {
-  if waveform.is_empty() || bps == 0 || !bpm.is_finite() || bpm <= 0.0 {
+/// Работает напрямую по линейным огибающим (без `.powf(0.6)` компрессии волны),
+/// выделяя структурные дропы на 4/8/16/32 бита, бэкбит снэйра и первый вход бочки.
+fn detect_downbeat_offset(
+  sub_env: &[f64],
+  mid_env: &[f64],
+  high_env: &[f64],
+  full_env: &[f64],
+  frame_rate: f64,
+  bpm: f64,
+  beat_phase_ms: f64,
+) -> usize {
+  let frames = full_env.len();
+  if frames == 0 || frame_rate <= 0.0 || !bpm.is_finite() || bpm <= 0.0 {
     return 0;
   }
   let beat_ms = 60_000.0 / bpm;
-  let duration_ms = waveform.len() as f64 / f64::from(bps) * 1000.0;
+  let duration_ms = frames as f64 / frame_rate * 1000.0;
   let num_beats = ((duration_ms - beat_phase_ms) / beat_ms).floor().max(0.0) as usize;
   if num_beats < 8 {
     return 0;
@@ -780,32 +984,34 @@ fn detect_downbeat_offset(waveform: &[[u8; 3]], bps: u32, bpm: f64, beat_phase_m
   let mut b_mid = vec![0.0f64; num_beats];
   let mut b_high = vec![0.0f64; num_beats];
   let mut b_tot = vec![0.0f64; num_beats];
-  let n_bins = waveform.len() as isize;
+  let n_frames = frames as isize;
 
   for k in 0..num_beats {
     let t = beat_phase_ms + k as f64 * beat_ms;
-    let i0 = (((t - 0.08 * beat_ms) / 1000.0) * f64::from(bps)).floor() as isize;
-    let i1 = (((t + 0.30 * beat_ms) / 1000.0) * f64::from(bps)).ceil() as isize;
-    let s = i0.clamp(0, n_bins - 1) as usize;
-    let e = i1.clamp(s as isize + 1, n_bins) as usize;
+    let i0 = (((t - 0.05 * beat_ms) / 1000.0) * frame_rate).floor() as isize;
+    let i1 = (((t + 0.25 * beat_ms) / 1000.0) * frame_rate).ceil() as isize;
+    let s = i0.clamp(0, n_frames - 1) as usize;
+    let e = i1.clamp(s as isize + 1, n_frames) as usize;
     let mut sl = 0.0;
     let mut sm = 0.0;
     let mut sh = 0.0;
-    for bin in &waveform[s..e] {
-      sl += f64::from(bin[0]);
-      sm += f64::from(bin[1]);
-      sh += f64::from(bin[2]);
+    let mut st = 0.0;
+    for j in s..e {
+      sl += sub_env[j];
+      sm += mid_env[j];
+      sh += high_env[j];
+      st += full_env[j];
     }
     let cnt = (e - s).max(1) as f64;
     b_low[k] = sl / cnt;
     b_mid[k] = sm / cnt;
     b_high[k] = sh / cnt;
-    b_tot[k] = b_low[k] + b_mid[k] + b_high[k];
+    b_tot[k] = st / cnt;
   }
 
   let mut sorted_tot = b_tot.clone();
   sorted_tot.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-  let p85_tot = sorted_tot[(sorted_tot.len() * 85 / 100).min(sorted_tot.len() - 1)].max(1e-6);
+  let p85_tot = sorted_tot[(sorted_tot.len() * 85 / 100).min(sorted_tot.len() - 1)].max(1e-9);
 
   let mut sorted_low = b_low.clone();
   sorted_low.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
@@ -818,65 +1024,72 @@ fn detect_downbeat_offset(waveform: &[[u8; 3]], bps: u32, bpm: f64, beat_phase_m
     let max_v = scores.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
     let mean_v = scores.iter().sum::<f64>() / 4.0;
     let span = max_v - min_v;
-    if span <= 1e-9 {
+    if span <= 1e-12 {
       return [0.0; 4];
     }
-    let conf = ((max_v - mean_v) / (span * 0.45 + 1e-6)).min(1.0)
-      * (span / (mean_v.abs() * 0.18 + 1e-6)).clamp(0.0, 1.0);
+    let conf = ((max_v - mean_v) / (span * 0.45 + 1e-9)).min(1.0)
+      * (span / (mean_v.abs() * 0.18 + 1e-9)).clamp(0.0, 1.0);
     for v in &mut scores {
       *v = ((*v - min_v) / span) * conf;
     }
     scores
   };
 
-  let mean_range = |arr: &[f64], s: usize, e: usize| -> f64 {
-    if e <= s {
-      return 0.0;
-    }
-    arr[s..e].iter().sum::<f64>() / (e - s) as f64
-  };
-
-  let spectral_diff = |k: usize, w: usize| -> f64 {
-    let s0 = k.saturating_sub(w);
-    let e1 = (k + w).min(num_beats);
-    let dl = mean_range(&b_low, k, e1) - mean_range(&b_low, s0, k);
-    let dm = mean_range(&b_mid, k, e1) - mean_range(&b_mid, s0, k);
-    let dh = mean_range(&b_high, k, e1) - mean_range(&b_high, s0, k);
-    let l1 = dl.abs() + dm.abs() + dh.abs();
-    let low_jump = dl.max(0.0) * 1.4;
-    l1 * 0.7 + low_jump
-  };
-
-  // 1) Bar / Phrase Spectral Novelty (4, 8 и 16 бит / 4 такта)
-  let mut novelty_raw = [0.0f64; 4];
-  for k in 4..num_beats.saturating_sub(4) {
-    let r = k % 4;
-    let imm_tot = (b_tot[k] - b_tot[k - 1]).max(0.0);
-    let imm_low = (b_low[k] - b_low[k - 1]).max(0.0);
-    let mut jump = 1.2 * (imm_tot + 1.5 * imm_low);
-    if b_tot[k] >= b_tot[k - 1] * 1.02 || b_low[k] >= b_low[k - 1] * 1.05 {
-      jump += spectral_diff(k, 4);
-      if k >= 8 && k + 8 <= num_beats {
-        jump += 0.7 * spectral_diff(k, 8);
-      }
-      if k >= 16 && k + 16 <= num_beats {
-        jump += 0.9 * spectral_diff(k, 16);
-      }
-    }
-    novelty_raw[r] += jump;
+  // Префиксные суммы для O(N) подсчёта переходов на окнах 4/8/16/32 бита.
+  let mut pref_low = Vec::with_capacity(num_beats + 1);
+  let mut pref_tot = Vec::with_capacity(num_beats + 1);
+  pref_low.push(0.0f64);
+  pref_tot.push(0.0f64);
+  for k in 0..num_beats {
+    pref_low.push(pref_low[k] + b_low[k]);
+    pref_tot.push(pref_tot[k] + b_tot[k]);
   }
-  let novelty = norm_with_conf(novelty_raw);
+  let has_low = p90_low > 0.01;
 
-  // 2) Backbeat Snare/Clap + 2-step Kick Pattern (для DnB >= 150 BPM)
+  // 1) Structural Phrase Drops (4, 8, 16, 32 бита)
+  let mut drop_raw = [0.0f64; 4];
+  for &(w, wt) in &[(4usize, 0.45f64), (8, 0.75), (16, 1.0), (32, 1.3)] {
+    if num_beats <= w * 2 {
+      continue;
+    }
+    let inv_w = 1.0 / w as f64;
+    for k in w..num_beats - w {
+      let prev_l = (pref_low[k] - pref_low[k - w]) * inv_w;
+      let next_l = (pref_low[k + w] - pref_low[k]) * inv_w;
+      let prev_t = (pref_tot[k] - pref_tot[k - w]) * inv_w;
+      let next_t = (pref_tot[k + w] - pref_tot[k]) * inv_w;
+      let jl = (next_l - prev_l).max(0.0);
+      let jt = (next_t - prev_t).max(0.0);
+      let onset_ok = if has_low {
+        b_low[k] >= p90_low * 0.40 && b_low[k] > b_low[k - 1] * 1.20
+      } else {
+        b_tot[k] >= p85_tot * 0.40 && b_tot[k] > b_tot[k - 1] * 1.20
+      };
+      if !onset_ok {
+        continue;
+      }
+      // Отсекаем преддроповую сбивку на 4-й доле, если следующий бит прыгает заметно сильнее.
+      if k + 1 < num_beats && (b_low[k + 1] - b_low[k]) > (b_low[k] - b_low[k - 1]) * 1.25 {
+        continue;
+      }
+      drop_raw[k % 4] += wt * (1.5 * jl + 0.5 * jt);
+    }
+  }
+  let drops = norm_with_conf(drop_raw);
+
+  // 2) Backbeat Snare/Clap + 2-step Kick Pattern (для DnB >= 150 BPM).
   let mut snare_ratio = [0.0f64; 4];
   let mut mean_low = [0.0f64; 4];
   let mut cnt = [0usize; 4];
   for k in 0..num_beats {
-    if b_tot[k] < p85_tot * 0.25 {
+    if b_tot[k] < p85_tot * 0.35 {
+      continue;
+    }
+    if has_low && b_low[k] < p90_low * 0.25 {
       continue;
     }
     let r = k % 4;
-    snare_ratio[r] += (b_mid[k] + b_high[k]) / (b_low[k] + 15.0);
+    snare_ratio[r] += (b_mid[k] + b_high[k]) / (b_low[k] + 0.05);
     mean_low[r] += b_low[k];
     cnt[r] += 1;
   }
@@ -904,29 +1117,37 @@ fn detect_downbeat_offset(waveform: &[[u8; 3]], bps: u32, bpm: f64, beat_phase_m
     [0.0; 4]
   };
 
-  // 3) First Strong Kick Entry (или общая энергия, если в треке нет саб-баса)
+  // 3) First Strong Kick Entry (с проверкой устойчивого продолжения в следующем такте)
   let mut first = [0.0f64; 4];
-  let use_low = p90_low > 12.0;
-  let ref_arr = if use_low { &b_low } else { &b_tot };
-  let thresh = if use_low { p90_low * 0.35 } else { p85_tot * 0.35 };
+  let mut first_idx: Option<usize> = None;
+  let ref_arr = if has_low { &b_low } else { &b_tot };
+  let thresh = if has_low { p90_low * 0.35 } else { p85_tot * 0.35 };
   for k in 0..num_beats {
     if ref_arr[k] >= thresh {
-      let next_ok = k + 1 < num_beats && b_tot[k + 1] >= p85_tot * 0.20;
-      let next2_ok = k + 2 < num_beats && b_tot[k + 2] >= p85_tot * 0.25;
-      if next_ok || next2_ok {
+      let mut active_next = 0;
+      for step in 1..=3 {
+        if k + step < num_beats && b_tot[k + step] >= p85_tot * 0.22 {
+          active_next += 1;
+        }
+      }
+      if active_next >= 2 {
         first[k % 4] = 1.0;
+        first_idx = Some(k);
         break;
       }
     }
   }
 
+  let starts_at_zero = first_idx.is_some_and(|k| k <= 1);
   let mut best_r = 0usize;
   let mut best_score = f64::NEG_INFINITY;
   for r in 0..4 {
     let score = if bpm >= 150.0 {
-      0.35 * novelty[r] + 0.22 * backbeat[r] + 0.23 * two_step_kick[r] + 0.20 * first[r]
+      0.38 * drops[r] + 0.20 * backbeat[r] + 0.22 * two_step_kick[r] + 0.20 * first[r]
+    } else if starts_at_zero {
+      0.45 * drops[r] + 0.15 * backbeat[r] + 0.40 * first[r]
     } else {
-      0.45 * novelty[r] + 0.30 * backbeat[r] + 0.25 * first[r]
+      0.48 * drops[r] + 0.20 * backbeat[r] + 0.32 * first[r]
     };
     if score > best_score {
       best_score = score;
@@ -940,24 +1161,450 @@ fn empty_cues() -> Vec<Option<CuePoint>> {
   vec![None; HOT_CUE_SLOTS]
 }
 
+/// Упрощённый K-weighted high-shelf биквад (+4 dB @ 1500 Гц) для расчёта интегрированного LUFS.
+fn k_weight_high_shelf(sr_f: f64) -> Biquad {
+  let db_gain = 4.0f64;
+  let freq = 1500.0f64;
+  let q = 0.7071f64;
+  let a = 10.0f64.powf(db_gain / 40.0);
+  let w0 = 2.0 * std::f64::consts::PI * (freq / sr_f).clamp(0.0001, 0.49);
+  let (sin, cos) = w0.sin_cos();
+  let alpha = sin / (2.0 * q);
+  let two_sqrt_a_alpha = 2.0 * a.sqrt() * alpha;
+  let b0 = a * ((a + 1.0) + (a - 1.0) * cos + two_sqrt_a_alpha);
+  let b1 = -2.0 * a * ((a - 1.0) + (a + 1.0) * cos);
+  let b2 = a * ((a + 1.0) + (a - 1.0) * cos - two_sqrt_a_alpha);
+  let a0 = (a + 1.0) - (a - 1.0) * cos + two_sqrt_a_alpha;
+  let a1 = 2.0 * ((a - 1.0) - (a + 1.0) * cos);
+  let a2 = (a + 1.0) - (a - 1.0) * cos - two_sqrt_a_alpha;
+  Biquad {
+    b0: b0 / a0,
+    b1: b1 / a0,
+    b2: b2 / a0,
+    a1: a1 / a0,
+    a2: a2 / a0,
+    x1: 0.0,
+    x2: 0.0,
+    y1: 0.0,
+    y2: 0.0,
+  }
+}
+
+/// Приближённый EBU R128 integrated loudness (LUFS) для моно-сигнала.
+fn compute_lufs_integrated(samples: &[f32], sr: u32) -> f32 {
+  if samples.is_empty() || sr == 0 {
+    return -60.0;
+  }
+  let sr_f = f64::from(sr);
+  let mut hp = Biquad::new("hp", 38.0, 0.5, sr_f);
+  let mut shelf = k_weight_high_shelf(sr_f);
+
+  let block_len = ((0.400 * sr_f).round() as usize).max(1);
+  let hop_len = ((0.100 * sr_f).round() as usize).max(1);
+  if samples.len() < block_len {
+    let mean_sq: f64 = samples
+      .iter()
+      .map(|&s| {
+        let y = shelf.process(hp.process(f64::from(s)));
+        y * y
+      })
+      .sum::<f64>()
+      / samples.len().max(1) as f64;
+    let lufs = -0.691 + 10.0 * mean_sq.max(1e-12).log10();
+    return lufs.clamp(-60.0, 0.0) as f32;
+  }
+
+  let mut filtered_sq = Vec::with_capacity(samples.len());
+  for &s in samples {
+    let y = shelf.process(hp.process(f64::from(s)));
+    filtered_sq.push(y * y);
+  }
+
+  let mut block_powers = Vec::new();
+  let mut prefix = Vec::with_capacity(filtered_sq.len() + 1);
+  prefix.push(0.0f64);
+  for &v in &filtered_sq {
+    prefix.push(prefix.last().unwrap() + v);
+  }
+
+  let mut start = 0usize;
+  while start + block_len <= filtered_sq.len() {
+    let mean_sq = (prefix[start + block_len] - prefix[start]) / block_len as f64;
+    let lufs = -0.691 + 10.0 * mean_sq.max(1e-12).log10();
+    if lufs > -70.0 {
+      block_powers.push(mean_sq);
+    }
+    start += hop_len;
+  }
+  if block_powers.is_empty() {
+    return -60.0;
+  }
+  let mean_abs = block_powers.iter().sum::<f64>() / block_powers.len() as f64;
+  let rel_gate_power = mean_abs * 10.0f64.powf(-10.0 / 10.0);
+  let mut sum_rel = 0.0f64;
+  let mut cnt_rel = 0usize;
+  for &p in &block_powers {
+    if p >= rel_gate_power {
+      sum_rel += p;
+      cnt_rel += 1;
+    }
+  }
+  let final_power = if cnt_rel > 0 { sum_rel / cnt_rel as f64 } else { mean_abs };
+  let lufs = -0.691 + 10.0 * final_power.max(1e-12).log10();
+  lufs.clamp(-60.0, 0.0) as f32
+}
+
+/// Вычисляет 32-точечную кривую музыкальной энергии (0..1) и сводки для intro / body / outro.
+fn compute_energy_features(
+  sub_env: &[f64],
+  mid_env: &[f64],
+  high_env: &[f64],
+  full_env: &[f64],
+) -> (f32, f32, f32, Vec<f32>) {
+  let n = full_env.len();
+  if n < 8 {
+    return (0.5, 0.5, 0.5, vec![0.5; 32]);
+  }
+  let onset = build_adaptive_onset(full_env);
+  let mut curve = Vec::with_capacity(32);
+
+  for i in 0..32 {
+    let s = (i * n) / 32;
+    let e = (((i + 1) * n) / 32).max(s + 1).min(n);
+    let len = (e - s).max(1) as f64;
+    let m_onset: f64 = onset[s..e].iter().sum::<f64>() / len;
+    let m_sub: f64 = sub_env[s..e].iter().sum::<f64>() / len;
+    let m_mid: f64 = mid_env[s..e].iter().sum::<f64>() / len;
+    let m_high: f64 = high_env[s..e].iter().sum::<f64>() / len;
+    let m_full: f64 = full_env[s..e].iter().sum::<f64>() / len;
+    let peak_full: f64 = full_env[s..e].iter().cloned().fold(0.0f64, f64::max).max(1e-6);
+
+    // Фиксированные калиброванные шкалы, чтобы тихий эмбиент оставался ~0.2, а плотный пик ~0.85.
+    let onset_n = (m_onset / 0.14).clamp(0.0, 1.0);
+    let mh_n = ((m_mid * 0.7 + m_high * 1.1) / 0.22).clamp(0.0, 1.0);
+    let sub_n = (m_sub / 0.22).clamp(0.0, 1.0);
+    let density_n = (m_full / peak_full).clamp(0.0, 1.0);
+
+    let score = (0.35 * onset_n + 0.30 * mh_n + 0.20 * sub_n + 0.15 * density_n).clamp(0.0, 1.0);
+    curve.push((score * 1000.0).round() as f32 / 1000.0);
+  }
+
+  let intro = curve[..5].iter().sum::<f32>() / 5.0;
+  let outro = curve[27..].iter().sum::<f32>() / 5.0;
+  let mut mid_vals = curve[4..28].to_vec();
+  mid_vals.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+  let p75_idx = ((mid_vals.len() as f32) * 0.75).floor() as usize;
+  let body = mid_vals[p75_idx.min(mid_vals.len() - 1)];
+  (body, intro, outro, curve)
+}
+
+/// 32-мерный отпечаток грува: 16 шестнадцатых долей для саб/бочки + 16 для середины/верха,
+/// выровненные по `first_beat_ms` и `bpm`.
+fn compute_groove_fingerprint(
+  sub_env: &[f64],
+  mid_env: &[f64],
+  high_env: &[f64],
+  frame_rate: f64,
+  bpm: f64,
+  first_beat_ms: f64,
+) -> Vec<f32> {
+  let n = sub_env.len().min(mid_env.len()).min(high_env.len());
+  if n < 16 || !bpm.is_finite() || bpm <= 0.0 || !frame_rate.is_finite() || frame_rate <= 0.0 {
+    return vec![0.0; 32];
+  }
+  let bar_ms = 240_000.0 / bpm;
+  let mut kick = [0.0f64; 16];
+  let mut perc = [0.0f64; 16];
+
+  let start = ((n as f64) * 0.15).floor() as usize;
+  let end = ((n as f64) * 0.85).ceil() as usize;
+  for f in start.min(n)..end.min(n) {
+    let t_ms = (f as f64 / frame_rate) * 1000.0;
+    let phase = (t_ms - first_beat_ms).rem_euclid(bar_ms) / bar_ms;
+    let bin = ((phase * 16.0) as usize).min(15);
+    kick[bin] += sub_env[f];
+    perc[bin] += mid_env[f] * 0.65 + high_env[f] * 0.35;
+  }
+
+  let l2_norm = |arr: &mut [f64]| {
+    let norm = arr.iter().map(|v| v * v).sum::<f64>().sqrt();
+    if norm > 1e-9 {
+      for v in arr.iter_mut() {
+        *v /= norm;
+      }
+    }
+  };
+  l2_norm(&mut kick);
+  l2_norm(&mut perc);
+
+  let mut out = Vec::with_capacity(32);
+  for v in kick {
+    out.push(v as f32);
+  }
+  for v in perc {
+    out.push(v as f32);
+  }
+  let total_norm = out.iter().map(|v| (*v as f64) * (*v as f64)).sum::<f64>().sqrt();
+  if total_norm > 1e-9 {
+    for v in &mut out {
+      *v = (*v as f64 / total_norm) as f32;
+    }
+  }
+  out
+}
+
+/// 31-мерный вектор тембра (13 MFCC mean + 13 MFCC std + centroid + flatness + 3 band ratios)
+/// через `rustfft` на равномерной выборке до 240 фреймов из середины трека (15%..85%).
+fn compute_timbre_vector(samples: &[f32], sr: u32) -> Vec<f32> {
+  use rustfft::{num_complex::Complex, FftPlanner};
+  const FFT_SIZE: usize = 1024;
+  const N_MELS: usize = 26;
+  const N_MFCC: usize = 13;
+  const MAX_FRAMES: usize = 240;
+
+  if samples.len() < FFT_SIZE * 2 || sr == 0 {
+    return Vec::new();
+  }
+  let sr_f = f64::from(sr);
+  let nyquist = sr_f * 0.5;
+  let start = (samples.len() as f64 * 0.15).floor() as usize;
+  let end = (samples.len() as f64 * 0.85).ceil() as usize;
+  let usable = end.saturating_sub(start).saturating_sub(FFT_SIZE);
+  if usable == 0 {
+    return Vec::new();
+  }
+  let num_frames = (usable / (FFT_SIZE / 2)).max(1).min(MAX_FRAMES);
+  let step = if num_frames > 1 { usable / (num_frames - 1) } else { 0 };
+
+  let mut window = [0.0f32; FFT_SIZE];
+  for i in 0..FFT_SIZE {
+    window[i] = 0.5 * (1.0 - (2.0 * std::f32::consts::PI * i as f32 / (FFT_SIZE - 1) as f32).cos());
+  }
+
+  let hz_to_mel = |hz: f64| 2595.0 * (1.0 + hz / 700.0).log10();
+  let mel_to_hz = |mel: f64| 700.0 * (10.0f64.powf(mel / 2595.0) - 1.0);
+  let mel_lo = hz_to_mel(40.0);
+  let mel_hi = hz_to_mel(nyquist.max(100.0));
+  let mut mel_bins = [0usize; N_MELS + 2];
+  for i in 0..(N_MELS + 2) {
+    let mel = mel_lo + (mel_hi - mel_lo) * (i as f64) / ((N_MELS + 1) as f64);
+    let hz = mel_to_hz(mel);
+    let bin = ((FFT_SIZE + 1) as f64 * hz / sr_f).floor() as usize;
+    mel_bins[i] = bin.min(FFT_SIZE / 2);
+  }
+
+  let mut planner = FftPlanner::<f32>::new();
+  let fft = planner.plan_fft_forward(FFT_SIZE);
+  let mut buf = vec![Complex::new(0.0f32, 0.0f32); FFT_SIZE];
+  let half = FFT_SIZE / 2;
+  let mut mag = vec![0.0f64; half + 1];
+
+  let mut mfcc_sum = [0.0f64; N_MFCC];
+  let mut mfcc_sq = [0.0f64; N_MFCC];
+  let mut centroid_sum = 0.0f64;
+  let mut flatness_sum = 0.0f64;
+  let mut band_sum = [0.0f64; 3];
+  let mut count = 0usize;
+
+  for fi in 0..num_frames {
+    let s0 = start + fi * step;
+    if s0 + FFT_SIZE > samples.len() {
+      break;
+    }
+    for i in 0..FFT_SIZE {
+      buf[i] = Complex::new(samples[s0 + i] * window[i], 0.0);
+    }
+    fft.process(&mut buf);
+
+    let mut mag_sum = 0.0f64;
+    let mut log_mag_sum = 0.0f64;
+    let mut freq_mag_sum = 0.0f64;
+    let mut b_lo = 0.0f64;
+    let mut b_mid = 0.0f64;
+    let mut b_hi = 0.0f64;
+    for k in 0..=half {
+      let re = f64::from(buf[k].re);
+      let im = f64::from(buf[k].im);
+      let p = re * re + im * im;
+      let m = p.sqrt();
+      mag[k] = p;
+      mag_sum += m;
+      log_mag_sum += (m + 1e-9).ln();
+      let freq = k as f64 * sr_f / FFT_SIZE as f64;
+      freq_mag_sum += freq * m;
+      if freq < 250.0 {
+        b_lo += p;
+      } else if freq < 2000.0 {
+        b_mid += p;
+      } else {
+        b_hi += p;
+      }
+    }
+    if mag_sum <= 1e-9 {
+      continue;
+    }
+    let centroid = (freq_mag_sum / mag_sum) / nyquist.max(1.0);
+    let geo = (log_mag_sum / (half + 1) as f64).exp();
+    let arith = mag_sum / (half + 1) as f64;
+    let flatness = (geo / arith.max(1e-9)).clamp(0.0, 1.0);
+    let b_tot = (b_lo + b_mid + b_hi).max(1e-9);
+    centroid_sum += centroid.clamp(0.0, 1.0);
+    flatness_sum += flatness;
+    band_sum[0] += b_lo / b_tot;
+    band_sum[1] += b_mid / b_tot;
+    band_sum[2] += b_hi / b_tot;
+
+    let mut log_mel = [0.0f64; N_MELS];
+    for m in 0..N_MELS {
+      let left = mel_bins[m];
+      let center = mel_bins[m + 1].max(left + 1);
+      let right = mel_bins[m + 2].max(center + 1).min(half);
+      let mut e = 0.0f64;
+      for k in left..center {
+        let w = (k - left) as f64 / (center - left).max(1) as f64;
+        e += mag[k] * w;
+      }
+      for k in center..=right {
+        let w = (right - k) as f64 / (right - center).max(1) as f64;
+        e += mag[k] * w;
+      }
+      log_mel[m] = (e + 1e-9).ln();
+    }
+
+    for c in 0..N_MFCC {
+      let mut acc = 0.0f64;
+      for m in 0..N_MELS {
+        let angle = std::f64::consts::PI * (c as f64) * (m as f64 + 0.5) / N_MELS as f64;
+        acc += log_mel[m] * angle.cos();
+      }
+      mfcc_sum[c] += acc;
+      mfcc_sq[c] += acc * acc;
+    }
+    count += 1;
+  }
+
+  if count == 0 {
+    return Vec::new();
+  }
+  let inv = 1.0 / count as f64;
+  let mut out = Vec::with_capacity(31);
+  for c in 0..N_MFCC {
+    out.push((mfcc_sum[c] * inv) as f32);
+  }
+  for c in 0..N_MFCC {
+    let mean = mfcc_sum[c] * inv;
+    let var = (mfcc_sq[c] * inv - mean * mean).max(0.0);
+    out.push(var.sqrt() as f32);
+  }
+  out.push((centroid_sum * inv) as f32);
+  out.push((flatness_sum * inv) as f32);
+  out.push((band_sum[0] * inv) as f32);
+  out.push((band_sum[1] * inv) as f32);
+  out.push((band_sum[2] * inv) as f32);
+  out
+}
+
+/// Оценка длины миксабельных интро/аутро в 4-дольных тактах (по уровню `mid_env` относительно p85).
+fn compute_mixable_bars(
+  mid_env: &[f64],
+  frame_rate: f64,
+  bpm: f64,
+  first_beat_ms: f64,
+) -> (Option<f32>, Option<f32>) {
+  if mid_env.len() < 16 || !bpm.is_finite() || bpm <= 0.0 || !frame_rate.is_finite() || frame_rate <= 0.0 {
+    return (None, None);
+  }
+  let bar_ms = 240_000.0 / bpm;
+  let dur_ms = (mid_env.len() as f64 / frame_rate) * 1000.0;
+  let total_bars = ((dur_ms - first_beat_ms).max(0.0) / bar_ms).floor() as usize;
+  if total_bars < 8 {
+    return (None, None);
+  }
+  let mut bar_mid = vec![0.0f64; total_bars];
+  let mut bar_cnt = vec![0usize; total_bars];
+  for (f, &v) in mid_env.iter().enumerate() {
+    let t_ms = (f as f64 / frame_rate) * 1000.0;
+    if t_ms < first_beat_ms {
+      continue;
+    }
+    let b = ((t_ms - first_beat_ms) / bar_ms).floor() as usize;
+    if b < total_bars {
+      bar_mid[b] += v;
+      bar_cnt[b] += 1;
+    }
+  }
+  for b in 0..total_bars {
+    if bar_cnt[b] > 0 {
+      bar_mid[b] /= bar_cnt[b] as f64;
+    }
+  }
+  let mut sorted = bar_mid.clone();
+  sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+  let p85 = sorted[((sorted.len() as f64) * 0.85).floor() as usize].max(1e-9);
+  let thresh = p85 * 0.78;
+
+  let intro_bars = bar_mid.iter().take(64).take_while(|&&v| v < thresh).count() as f32;
+  let outro_bars = bar_mid.iter().rev().take(64).take_while(|&&v| v < thresh).count() as f32;
+  (Some(intro_bars), Some(outro_bars))
+}
+
 /// Чистая функция разбора декодированных сэмплов (для тестов и команды).
+#[cfg(test)]
 pub fn analyze_samples(path: &str, samples: &[f32], sr: u32, file_size: u64, modified_ms: u64) -> TrackAnalysis {
   analyze_samples_with_hint(path, samples, sr, file_size, modified_ms, None)
 }
 
-/// Как [`analyze_samples`], с необязательным BPM из анализа таблицы.
-pub fn analyze_samples_with_hint(
+/// Как [`analyze_samples`], с необязательным BPM и диапазоном поиска.
+pub fn analyze_samples_with_options(
   path: &str,
   samples: &[f32],
   sr: u32,
   file_size: u64,
   modified_ms: u64,
   bpm_hint: Option<f64>,
+  bpm_min: Option<f64>,
+  bpm_max: Option<f64>,
 ) -> TrackAnalysis {
-  let (bpm, beat_phase_ms) = detect_tempo_and_phase(samples, sr, bpm_hint);
+  let tempo = detect_tempo_and_phase(samples, sr, bpm_hint, bpm_min, bpm_max);
   let waveform_bins = compute_waveform(samples, sr);
-  let bar_offset = detect_downbeat_offset(&waveform_bins, BINS_PER_SECOND, bpm, beat_phase_ms);
-  let first_beat_ms = beat_phase_ms + bar_offset as f64 * (60_000.0 / bpm);
+  let bar_offset = detect_downbeat_offset(
+    &tempo.sub_env,
+    &tempo.mid_env,
+    &tempo.high_env,
+    &tempo.full_env,
+    tempo.frame_rate,
+    tempo.bpm,
+    tempo.phase_ms,
+  );
+  let first_beat_ms = tempo.phase_ms + bar_offset as f64 * (60_000.0 / tempo.bpm);
+  let (energy_body, energy_intro, energy_outro, energy_curve) =
+    compute_energy_features(&tempo.sub_env, &tempo.mid_env, &tempo.high_env, &tempo.full_env);
+  let groove_fingerprint = compute_groove_fingerprint(
+    &tempo.sub_env,
+    &tempo.mid_env,
+    &tempo.high_env,
+    tempo.frame_rate,
+    tempo.bpm,
+    first_beat_ms,
+  );
+  let lufs_integrated = compute_lufs_integrated(samples, sr);
+  let tempo_confidence = ((tempo.beat_contrast - 1.0) / 3.0).clamp(0.0, 1.0) as f32;
+  let timbre_vector = compute_timbre_vector(samples, sr);
+  let (intro_bars, outro_bars) =
+    compute_mixable_bars(&tempo.mid_env, tempo.frame_rate, tempo.bpm, first_beat_ms);
+  let features = TrackFeatures {
+    energy_body,
+    energy_intro,
+    energy_outro,
+    energy_curve,
+    groove_fingerprint,
+    lufs_integrated,
+    tempo_confidence,
+    key_confidence: None,
+    timbre_vector,
+    intro_bars,
+    outro_bars,
+  };
   let mut flat = Vec::with_capacity(waveform_bins.len() * 3);
   for b in &waveform_bins {
     flat.extend_from_slice(b);
@@ -973,13 +1620,27 @@ pub fn analyze_samples_with_hint(
     duration_ms: samples.len() as f64 / f64::from(sr.max(1)) * 1000.0,
     sample_rate: sr,
     sample_count,
-    bpm: (bpm * 100.0).round() / 100.0,
+    bpm: (tempo.bpm * 100.0).round() / 100.0,
     first_beat_ms: (first_beat_ms * 10.0).round() / 10.0,
     main_cue_ms: None,
     hot_cues: empty_cues(),
     waveform,
     bins_per_second: BINS_PER_SECOND,
+    features: Some(features),
   }
+}
+
+/// Как [`analyze_samples`], с необязательным BPM из анализа таблицы.
+#[cfg(test)]
+pub fn analyze_samples_with_hint(
+  path: &str,
+  samples: &[f32],
+  sr: u32,
+  file_size: u64,
+  modified_ms: u64,
+  bpm_hint: Option<f64>,
+) -> TrackAnalysis {
+  analyze_samples_with_options(path, samples, sr, file_size, modified_ms, bpm_hint, None, None)
 }
 
 #[tauri::command]
@@ -995,6 +1656,8 @@ pub async fn analyze_track(
   path: String,
   bpm_hint: Option<f64>,
   force: Option<bool>,
+  bpm_min: Option<f64>,
+  bpm_max: Option<f64>,
 ) -> Result<TrackAnalysis, String> {
   let dir = analysis_dir(&app)?;
   if !force.unwrap_or(false) {
@@ -1035,7 +1698,7 @@ pub async fn analyze_track(
         cache.insert(norm_cache_key(&path), packed_key);
       }
     }
-    let analysis = analyze_samples_with_hint(&path, &samples, sr, size, modified, bpm_hint);
+    let analysis = analyze_samples_with_options(&path, &samples, sr, size, modified, bpm_hint, bpm_min, bpm_max);
     write_analysis(&dir, &analysis)?;
     Ok(analysis)
   })
@@ -1245,6 +1908,173 @@ mod tests {
       start_ms,
       diff,
       a.bpm
+    );
+  }
+
+  #[test]
+  fn detects_four_on_the_floor_intro_at_bar_one() {
+    let sr = 22050;
+    let bpm = 125.0;
+    let beat_ms = 60_000.0 / bpm;
+    let start_ms = 40.0; // бочка стартует прямо с начала файла
+    let seconds = 24.0;
+    let n = (seconds * sr as f64) as usize;
+    let mut samples = vec![0.0f32; n];
+    let total_beats = ((seconds * 1000.0 - start_ms) / beat_ms) as usize;
+    for b in 0..total_beats {
+      let t = (start_ms + b as f64 * beat_ms) / 1000.0;
+      let start = (t * sr as f64) as usize;
+      // Ровная прямая бочка на каждую долю
+      for i in 0..((0.08 * sr as f64) as usize).min(n.saturating_sub(start)) {
+        let e = (-(i as f64) / (0.025 * sr as f64)).exp();
+        samples[start + i] += (e * (2.0 * std::f64::consts::PI * 58.0 * i as f64 / sr as f64).sin() * 0.85) as f32;
+      }
+      // Имитация короткого фила перед дропом (бит 15 — 4-я доля такта)
+      if b == 15 {
+        for i in 0..((0.05 * sr as f64) as usize).min(n.saturating_sub(start)) {
+          let e = (-(i as f64) / (0.02 * sr as f64)).exp();
+          samples[start + i] += (e * (2.0 * std::f64::consts::PI * 1200.0 * i as f64 / sr as f64).sin() * 0.7) as f32;
+        }
+      }
+    }
+
+    let a = analyze_samples("intro_kick.flac", &samples, sr, 1, 1);
+    assert!(
+      a.first_beat_ms < beat_ms * 0.5,
+      "expected bar 1 at track start (~{} ms), got {} ms (shifted!)",
+      start_ms,
+      a.first_beat_ms
+    );
+  }
+
+  #[test]
+  fn respects_custom_bpm_range() {
+    let sr = 22050;
+    let samples = clicks(174.0, 100.0, 20.0, sr);
+    let low = analyze_samples_with_options("fast.flac", &samples, sr, 1, 1, None, Some(70.0), Some(120.0));
+    assert!(
+      low.bpm >= 70.0 && low.bpm <= 120.0 && (low.bpm - 87.0).abs() < 1.0,
+      "expected half-time ~87 in 70-120, got {}",
+      low.bpm
+    );
+    let high = analyze_samples_with_options("fast.flac", &samples, sr, 1, 1, None, Some(150.0), Some(190.0));
+    assert!(
+      high.bpm >= 150.0 && high.bpm <= 190.0 && (high.bpm - 174.0).abs() < 1.0,
+      "expected ~174 in 150-190, got {}",
+      high.bpm
+    );
+  }
+
+  #[test]
+  fn unwraps_kick_at_track_start_without_one_beat_shift() {
+    let sr = 22050;
+    let samples = clicks(125.0, 0.0, 24.0, sr);
+    let a = analyze_samples("zero_start.flac", &samples, sr, 1, 1);
+    assert!(
+      a.first_beat_ms < 25.0,
+      "expected kick at ~0 ms without wrap-around shift, got {} ms",
+      a.first_beat_ms
+    );
+  }
+
+  #[test]
+  fn disambiguates_offbeat_transient_against_true_sub_kick() {
+    let sr = 22050;
+    let bpm = 128.0;
+    let beat_ms = 60_000.0 / bpm;
+    let seconds = 24.0;
+    let n = (seconds * sr as f64) as usize;
+    let mut samples = vec![0.0f32; n];
+    let total_beats = ((seconds * 1000.0) / beat_ms) as usize;
+    for b in 0..total_beats {
+      let t_ms = b as f64 * beat_ms;
+      let start = ((t_ms / 1000.0) * sr as f64) as usize;
+      // Сильный саб-кик (55 Гц, тело ~100 мс) на фазе 0.0
+      for i in 0..((0.12 * sr as f64) as usize).min(n.saturating_sub(start)) {
+        let e = (-(i as f64) / (0.045 * sr as f64)).exp();
+        samples[start + i] += (e * (2.0 * std::f64::consts::PI * 55.0 * i as f64 / sr as f64).sin() * 0.9) as f32;
+      }
+      // Резкий короткий оффбит-щелчок/хэт на фазе 0.5
+      let off_start = (((t_ms + 0.5 * beat_ms) / 1000.0) * sr as f64) as usize;
+      for i in 0..((0.015 * sr as f64) as usize).min(n.saturating_sub(off_start)) {
+        let e = (-(i as f64) / (0.004 * sr as f64)).exp();
+        samples[off_start + i] += (e * (2.0 * std::f64::consts::PI * 1600.0 * i as f64 / sr as f64).sin() * 0.85) as f32;
+      }
+    }
+    let a = analyze_samples("offbeat_test.flac", &samples, sr, 1, 1);
+    assert!(
+      a.first_beat_ms < 40.0,
+      "expected phase lock on sub-kick at ~0 ms, got {} ms",
+      a.first_beat_ms
+    );
+  }
+
+  #[test]
+  fn computes_features_and_distinguishes_groove() {
+    let sr = 22050;
+    let make_house = |bpm: f64| -> Vec<f32> {
+      let beat_ms = 60_000.0 / bpm;
+      let seconds = 20.0;
+      let n = (seconds * sr as f64) as usize;
+      let mut s = vec![0.0f32; n];
+      let total = ((seconds * 1000.0) / beat_ms) as usize;
+      for b in 0..total {
+        let start = ((b as f64 * beat_ms) / 1000.0 * sr as f64) as usize;
+        for i in 0..((0.08 * sr as f64) as usize).min(n.saturating_sub(start)) {
+          let e = (-(i as f64) / (0.025 * sr as f64)).exp();
+          s[start + i] += (e * (2.0 * std::f64::consts::PI * 60.0 * i as f64 / sr as f64).sin() * 0.85) as f32;
+        }
+      }
+      s
+    };
+    let make_dnb = || -> Vec<f32> {
+      let beat_ms = 60_000.0 / 174.0;
+      let seconds = 20.0;
+      let n = (seconds * sr as f64) as usize;
+      let mut s = vec![0.0f32; n];
+      let total = ((seconds * 1000.0) / beat_ms) as usize;
+      for b in 0..total {
+        let in_bar = b % 4;
+        let t_ms = b as f64 * beat_ms;
+        if in_bar == 0 || in_bar == 2 {
+          let offset = if in_bar == 2 { 0.5 * beat_ms } else { 0.0 };
+          let start = (((t_ms + offset) / 1000.0) * sr as f64) as usize;
+          for i in 0..((0.07 * sr as f64) as usize).min(n.saturating_sub(start)) {
+            let e = (-(i as f64) / (0.02 * sr as f64)).exp();
+            s[start + i] += (e * (2.0 * std::f64::consts::PI * 60.0 * i as f64 / sr as f64).sin() * 0.85) as f32;
+          }
+        }
+        if in_bar == 1 || in_bar == 3 {
+          let start = ((t_ms / 1000.0) * sr as f64) as usize;
+          for i in 0..((0.04 * sr as f64) as usize).min(n.saturating_sub(start)) {
+            let e = (-(i as f64) / (0.012 * sr as f64)).exp();
+            s[start + i] += (e * (2.0 * std::f64::consts::PI * 1800.0 * i as f64 / sr as f64).sin() * 0.7) as f32;
+          }
+        }
+      }
+      s
+    };
+
+    let h1 = analyze_samples("h1.flac", &make_house(124.0), sr, 1, 1);
+    let h2 = analyze_samples("h2.flac", &make_house(128.0), sr, 1, 1);
+    let d1 = analyze_samples("d1.flac", &make_dnb(), sr, 1, 1);
+
+    let f1 = h1.features.expect("features missing");
+    let f2 = h2.features.expect("features missing");
+    let fd = d1.features.expect("features missing");
+
+    assert_eq!(f1.energy_curve.len(), 32);
+    assert_eq!(f1.groove_fingerprint.len(), 32);
+    assert!(f1.lufs_integrated > -60.0 && f1.lufs_integrated <= 0.0);
+
+    let cos = |a: &[f32], b: &[f32]| -> f32 {
+      a.iter().zip(b.iter()).map(|(x, y)| x * y).sum()
+    };
+    let sim_house = cos(&f1.groove_fingerprint, &f2.groove_fingerprint);
+    let sim_cross = cos(&f1.groove_fingerprint, &fd.groove_fingerprint);
+    assert!(
+      sim_house > sim_cross,
+      "expected house-house ({sim_house}) > house-dnb ({sim_cross})"
     );
   }
 }

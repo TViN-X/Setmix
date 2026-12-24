@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  ArrowUpDown,
+  Activity,
   Check,
   FilePlus2,
   FolderOpen,
@@ -16,14 +16,17 @@ import {
   Star,
   Tag,
   Trash2,
+  Wand2,
 } from 'lucide-react'
 import { Button } from '../../components/ui/button'
 import { cn } from '../../lib/cn'
 import { formatBytes, formatDuration } from '../../lib/format'
 import { useI18n } from '../../lib/i18n'
 import { basename } from '../../lib/path'
+import type { SetBuildOptions, SetEvaluation, SetVariant } from '../../lib/tauri-set-builder'
 import { HoverCellText } from '../app/components/HoverCellText'
 import { TrackCover } from '../app/components/TrackCover'
+import { SmartSetPanel } from '../set/SmartSetPanel'
 import { TrackMiniWave } from './TrackMiniWave'
 import { camelotKeyColors, camelotToMusicalKey, fileExt, typeBadgeClass } from '../app/helpers'
 import type { Job } from '../app/types'
@@ -73,6 +76,20 @@ type TrackTableProps = {
   onOpenContextMenu: (jobId: string, x: number, y: number) => void
   onTrackDragOverPlaylist?: (playlistId: string | null) => void
   onDropTracksToPlaylist?: (playlistId: string, jobs: Job[]) => void
+  setEvaluation?: SetEvaluation | null
+  smartSetOpen?: boolean
+  onToggleSmartSet?: () => void
+  smartSetOptions?: SetBuildOptions
+  onChangeSmartSetOptions?: (next: SetBuildOptions) => void
+  onBuildSmartSet?: () => void
+  smartSetBuilding?: boolean
+  smartSetVariants?: SetVariant[]
+  smartSetActiveVariantIndex?: number
+  onSelectSmartSetVariant?: (idx: number) => void
+  canUndoSmartSet?: boolean
+  onUndoSmartSet?: () => void
+  onAuditionTransition?: (fromJob: Job, toJob: Job) => void
+  auditioningPairId?: string | null
 }
 
 export function TrackTable({
@@ -120,8 +137,23 @@ export function TrackTable({
   onOpenContextMenu,
   onTrackDragOverPlaylist,
   onDropTracksToPlaylist,
+  setEvaluation = null,
+  smartSetOpen = false,
+  onToggleSmartSet,
+  smartSetOptions,
+  onChangeSmartSetOptions,
+  onBuildSmartSet,
+  smartSetBuilding = false,
+  smartSetVariants = [],
+  smartSetActiveVariantIndex = 0,
+  onSelectSmartSetVariant,
+  canUndoSmartSet = false,
+  onUndoSmartSet,
+  onAuditionTransition,
+  auditioningPairId = null,
 }: TrackTableProps) {
   const { tr } = useI18n()
+  const [showTransitions, setShowTransitions] = useState(true)
   const tableContainerRef = useRef<HTMLDivElement>(null)
   const didTableDragRef = useRef(false)
   const tableDragRef = useRef<{
@@ -218,7 +250,7 @@ export function TrackTable({
                   type="button"
                   onClick={onSavePlaylist}
                   disabled={jobs.length === 0 || isConverting || playlistBusy || !activePlaylistDirty}
-                  title={activePlaylistDirty ? 'Сохранить изменения в сет' : 'Изменений нет'}
+                  title={activePlaylistDirty ? tr('Сохранить изменения в сет', 'Save changes to set') : tr('Изменений нет', 'No changes')}
                   className={cn(
                     'inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-40',
                     activePlaylistDirty
@@ -234,7 +266,7 @@ export function TrackTable({
                   type="button"
                   onClick={onNewPlaylist}
                   disabled={isConverting || playlistBusy}
-                  title="Сохранить текущие треки как новый сет"
+                  title={tr('Сохранить текущие треки как новый сет', 'Save current tracks as a new set')}
                   className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-sky-400/35 bg-sky-500/12 px-2.5 text-xs font-medium text-sky-200 transition hover:bg-sky-500/22 disabled:opacity-40"
                 >
                   <FilePlus2 className="h-3.5 w-3.5" />
@@ -276,6 +308,10 @@ export function TrackTable({
                 <button
                   type="button"
                   onClick={() => {
+                    if (onToggleSmartSet) {
+                      onToggleSmartSet()
+                      return
+                    }
                     if (missingTonalityCount > 0) {
                       setNeedsAnalysisOpen(true)
                       return
@@ -283,12 +319,38 @@ export function TrackTable({
                     onApplyCamelotOrder()
                   }}
                   disabled={jobs.length <= 1 || isConverting}
-                  title="Расставить треки по совместимой тональности Camelot"
-                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/[0.1] bg-white/[0.04] px-2.5 text-xs font-medium text-white/85 transition hover:bg-white/[0.1] disabled:cursor-not-allowed disabled:opacity-40"
+                  title={tr('Интеллектуальная сборка сета (тональность, темп, энергия, грув)', 'Smart set builder (key, tempo, energy, groove)')}
+                  className={cn(
+                    'inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-40',
+                    smartSetOpen
+                      ? 'border-teal-400/50 bg-teal-500/20 text-teal-200'
+                      : 'border-white/[0.1] bg-white/[0.04] text-white/85 hover:bg-white/[0.1]',
+                  )}
                 >
-                  <ArrowUpDown className="h-3.5 w-3.5 text-teal-300" />
-                  <span>{tr('По тональности', 'Sort by key')}</span>
+                  <Wand2 className="h-3.5 w-3.5 text-teal-300" />
+                  <span>{tr('Собрать сет', 'Build set')}</span>
                 </button>
+
+                {smartSetOpen && jobs.length >= 2 && setEvaluation ? (
+                  <button
+                    type="button"
+                    onClick={() => setShowTransitions((v) => !v)}
+                    title={tr('Показать/скрыть оценку переходов между треками', 'Show/hide transition scores between tracks')}
+                    className={cn(
+                      'inline-flex h-8 items-center gap-1 rounded-lg border px-2 font-mono text-[11px] font-medium transition',
+                      showTransitions
+                        ? setEvaluation.averageScore >= 72
+                          ? 'border-emerald-400/35 bg-emerald-500/12 text-emerald-200'
+                          : setEvaluation.averageScore >= 45
+                            ? 'border-amber-400/35 bg-amber-500/12 text-amber-200'
+                            : 'border-red-400/35 bg-red-500/12 text-red-200'
+                        : 'border-white/[0.08] bg-white/[0.03] text-white/45 hover:text-white/75',
+                    )}
+                  >
+                    <Activity className="h-3 w-3" />
+                    <span>{Math.round(setEvaluation.averageScore)}%</span>
+                  </button>
+                ) : null}
 
                 <button
                   type="button"
@@ -310,11 +372,11 @@ export function TrackTable({
                   type="button"
                   onClick={onOpenExportSetDialog}
                   disabled={jobs.length === 0 || isConverting}
-                  title="Экспортировать треки в папку или на USB для Pioneer / Denon"
+                  title={tr('Экспортировать треки в папку или на USB для Pioneer / Denon', 'Export tracks to a folder or USB for Pioneer / Denon')}
                   className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-gradient-to-r from-sky-500 to-indigo-500 px-3 text-xs font-semibold text-white shadow-[0_0_14px_rgba(56,189,248,0.2)] transition hover:from-sky-400 hover:to-indigo-400 disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   <HardDriveDownload className="h-3.5 w-3.5" />
-                  <span>Экспорт</span>
+                  <span>{tr('Экспорт', 'Export')}</span>
                 </button>
 
                 <div className="mx-0.5 h-5 w-px bg-white/[0.08]" />
@@ -326,14 +388,14 @@ export function TrackTable({
                     const shouldDeleteAll = selectedIds.size === 0 || selectedIds.size === jobs.length
                     onRemoveSelected(selectedIds, shouldDeleteAll)
                   }}
-                  title={checkedJobIds.length > 0 && checkedJobIds.length < jobs.length ? 'Удалить выбранные треки' : 'Очистить список'}
+                  title={checkedJobIds.length > 0 && checkedJobIds.length < jobs.length ? tr('Удалить выбранные треки', 'Remove selected tracks') : tr('Очистить список', 'Clear the list')}
                   className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-red-500/20 bg-red-500/[0.06] px-2.5 text-xs font-medium text-red-300/90 transition hover:border-red-500/40 hover:bg-red-500/15 hover:text-red-200"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                   <span>
                     {checkedJobIds.length > 0 && checkedJobIds.length < jobs.length
-                      ? `Удалить (${checkedJobIds.length})`
-                      : 'Удалить'}
+                      ? tr(`Удалить (${checkedJobIds.length})`, `Remove (${checkedJobIds.length})`)
+                      : tr('Удалить', 'Remove')}
                   </span>
                 </button>
               </div>
@@ -343,11 +405,28 @@ export function TrackTable({
           {isCollectingFileInfo ? (
             <div className="mt-2 flex items-center gap-2 text-xs text-white/55">
               <LoaderCircle className="h-3.5 w-3.5 animate-spin text-sky-400" />
-              <span>Собираю метаданные файлов…</span>
+              <span>{tr('Собираю метаданные файлов…', 'Collecting file metadata…')}</span>
             </div>
           ) : null}
           {analysisError ? (
             <div className="mt-2 text-xs text-red-300">{analysisError}</div>
+          ) : null}
+          {smartSetOptions && onChangeSmartSetOptions && onBuildSmartSet && onSelectSmartSetVariant && onUndoSmartSet && onToggleSmartSet ? (
+            <SmartSetPanel
+              open={smartSetOpen}
+              options={smartSetOptions}
+              onChangeOptions={onChangeSmartSetOptions}
+              onBuild={onBuildSmartSet}
+              building={smartSetBuilding}
+              variants={smartSetVariants}
+              activeVariantIndex={smartSetActiveVariantIndex}
+              onSelectVariant={onSelectSmartSetVariant}
+              canUndo={canUndoSmartSet}
+              onUndo={onUndoSmartSet}
+              evaluation={setEvaluation}
+              trackCount={jobs.length}
+              onClose={onToggleSmartSet}
+            />
           ) : null}
         </div>
 
@@ -355,9 +434,9 @@ export function TrackTable({
         {jobs.length === 0 ? (
           <div className="grid flex-1 place-items-center bg-[#080b11] p-6">
             <div className="max-w-sm rounded-xl border border-dashed border-white/[0.12] bg-white/[0.02] p-8 text-center">
-              <div className="text-sm font-semibold text-white/90">Перетащи файлы сюда</div>
+              <div className="text-sm font-semibold text-white/90">{tr('Перетащи файлы сюда', 'Drop files here')}</div>
               <div className="mt-1.5 text-xs leading-relaxed text-white/45">
-                Или нажми «Добавить файлы» выше. Можно добавлять пачкой или выбрать готовый сет в библиотеке слева.
+                {tr('Или нажми «Добавить файлы» выше. Можно добавлять пачкой или выбрать готовый сет в библиотеке слева.', 'Or click “Add files” above. You can add them in batches or pick a saved set from the library on the left.')}
               </div>
             </div>
           </div>
@@ -391,23 +470,23 @@ export function TrackTable({
                       onChange={(e) => {
                         setCheckedJobIds(e.target.checked ? jobs.map((job) => job.jobId) : [])
                       }}
-                      aria-label="Выбрать все треки"
+                      aria-label={tr('Выбрать все треки', 'Select all tracks')}
                     />
                   </th>
                   <th className="sticky top-0 z-20 border-b border-white/[0.08] bg-[#0d111a] px-2 py-2 text-center">№</th>
                   <th className="sticky top-0 z-20 border-b border-white/[0.08] bg-[#0d111a] px-1 py-2 text-center">
-                    <span className="sr-only">Волна</span>
+                    <span className="sr-only">{tr('Волна', 'Waveform')}</span>
                   </th>
                   <th className="sticky top-0 z-20 border-b border-white/[0.08] bg-[#0d111a] px-1 py-2 text-center">
-                    <span className="sr-only">Обложка</span>
+                    <span className="sr-only">{tr('Обложка', 'Cover')}</span>
                   </th>
-                  <th className="sticky top-0 z-20 border-b border-white/[0.08] bg-[#0d111a] px-3 py-2">Имя</th>
-                  <th className="sticky top-0 z-20 border-b border-white/[0.08] bg-[#0d111a] px-2 py-2 text-center">Тип</th>
-                  <th className="sticky top-0 z-20 border-b border-white/[0.08] bg-[#0d111a] px-2 py-2 text-center"><span className="block truncate" title="Размер">Размер</span></th>
-                  <th className="sticky top-0 z-20 border-b border-white/[0.08] bg-[#0d111a] px-2 py-2 text-center"><span className="block truncate" title="Длительность">Время</span></th>
+                  <th className="sticky top-0 z-20 border-b border-white/[0.08] bg-[#0d111a] px-3 py-2">{tr('Имя', 'Name')}</th>
+                  <th className="sticky top-0 z-20 border-b border-white/[0.08] bg-[#0d111a] px-2 py-2 text-center">{tr('Тип', 'Type')}</th>
+                  <th className="sticky top-0 z-20 border-b border-white/[0.08] bg-[#0d111a] px-2 py-2 text-center"><span className="block truncate" title={tr('Размер', 'Size')}>{tr('Размер', 'Size')}</span></th>
+                  <th className="sticky top-0 z-20 border-b border-white/[0.08] bg-[#0d111a] px-2 py-2 text-center"><span className="block truncate" title={tr('Длительность', 'Duration')}>{tr('Время', 'Time')}</span></th>
                   <th className="sticky top-0 z-20 border-b border-white/[0.08] bg-[#0d111a] px-2 py-2 text-center"><span className="block truncate" title="BPM">BPM</span></th>
                   <th className="sticky top-0 z-20 border-b border-white/[0.08] bg-[#0d111a] px-2 py-2 text-center"><span className="block truncate" title="Camelot key">KEY</span></th>
-                  <th className="sticky top-0 z-20 border-b border-white/[0.08] bg-[#0d111a] px-1 py-2 text-center"><span className="block truncate" title="Оценка 1–5">Оценка</span></th>
+                  <th className="sticky top-0 z-20 border-b border-white/[0.08] bg-[#0d111a] px-1 py-2 text-center"><span className="block truncate" title={tr('Оценка 1–5', 'Rating 1–5')}>{tr('Оценка', 'Rating')}</span></th>
                   <th className="sticky top-0 z-20 border-b border-white/[0.08] bg-[#0d111a] px-2 py-2 text-right whitespace-nowrap"> </th>
                 </tr>
               </thead>
@@ -426,8 +505,8 @@ export function TrackTable({
                       job.inputPath.replace(/\\/g, '/').toLowerCase() === normalizedPlayingPath)
 
                   return (
+                    <Fragment key={job.jobId}>
                     <tr
-                      key={job.jobId}
                       role="button"
                       tabIndex={0}
                       data-job-id={job.jobId}
@@ -503,7 +582,7 @@ export function TrackTable({
                           const draggedCount = checkedNow.has(cur.jobId) ? checkedNow.size : 1
                           const draggedLabel = (() => {
                             const j = allJobsNow.find((item) => item.jobId === cur.jobId)
-                            if (!j) return 'Трек'
+                            if (!j) return tr('Трек', 'Track')
                             const line = [(j.artist ?? '').trim(), (j.title ?? '').trim()].filter(Boolean).join(' — ')
                             return line || j.inputName || basename(j.inputPath)
                           })()
@@ -517,13 +596,13 @@ export function TrackTable({
 
                           if (plId) return
 
-                          const tr = el?.closest('tr[data-job-id]') as HTMLTableRowElement | null
-                          const overJobId = tr?.dataset.jobId
+                          const rowEl = el?.closest('tr[data-job-id]') as HTMLTableRowElement | null
+                          const overJobId = rowEl?.dataset.jobId
                           if (!overJobId || overJobId === cur.jobId) return
 
                           const insertAfter = (() => {
-                            if (!tr) return false
-                            const rect = tr.getBoundingClientRect()
+                            if (!rowEl) return false
+                            const rect = rowEl.getBoundingClientRect()
                             return ev.clientY > rect.top + rect.height / 2
                           })()
 
@@ -625,13 +704,13 @@ export function TrackTable({
                                 : current.filter((id) => id !== job.jobId),
                             )
                           }}
-                          aria-label={`Выбрать трек ${resolvedName}`}
+                          aria-label={tr(`Выбрать трек ${resolvedName}`, `Select track ${resolvedName}`)}
                         />
                       </td>
                       <td className="border-b border-white/[0.05] px-2 py-1.5 text-center align-middle font-mono text-xs text-white/40 tabular-nums">{idx + 1}</td>
                       <td
                         className="border-b border-white/[0.05] px-1 py-1 align-middle"
-                        title={waves[job.inputPath] ? 'Волна из анализа трека (редактор сетки)' : 'Анализ трека ещё не сохранён'}
+                        title={waves[job.inputPath] ? tr('Волна из анализа трека (редактор сетки)', 'Waveform from track analysis (grid editor)') : tr('Анализ трека ещё не сохранён', 'Track analysis not saved yet')}
                       >
                         <TrackMiniWave bins={waves[job.inputPath] ?? null} />
                       </td>
@@ -711,7 +790,7 @@ export function TrackTable({
                               {[1, 2, 3, 4, 5].map((s) => {
                                 const filled = s <= active
                                 return (
-                                  <button key={s} type="button" disabled={disabled} className="grid h-7 w-4.5 place-items-center rounded hover:bg-white/5 disabled:opacity-40" title={`Оценка ${s}`} onClick={(ev) => void persistRatingForJob(job, s, ev)}>
+                                  <button key={s} type="button" disabled={disabled} className="grid h-7 w-4.5 place-items-center rounded hover:bg-white/5 disabled:opacity-40" title={tr(`Оценка ${s}`, `Rating ${s}`)} onClick={(ev) => void persistRatingForJob(job, s, ev)}>
                                     <Star className="h-3.5 w-3.5" fill={filled ? 'currentColor' : 'transparent'} style={{ color: filled ? 'rgb(251 191 36)' : 'rgba(255,255,255,0.22)' }} />
                                   </button>
                                 )
@@ -735,22 +814,99 @@ export function TrackTable({
                                     : 'text-white/55 hover:bg-sky-500/15 hover:text-sky-300',
                                 )}
                                 onClick={() => onAddJobsToDraft([job])}
-                                title={inDraft ? 'Уже в черновике' : 'Добавить в черновик'}
-                                aria-label={inDraft ? 'Уже в черновике' : 'Добавить в черновик'}
+                                title={inDraft ? tr('Уже в черновике', 'Already in draft') : tr('Добавить в черновик', 'Add to draft')}
+                                aria-label={inDraft ? tr('Уже в черновике', 'Already in draft') : tr('Добавить в черновик', 'Add to draft')}
                               >
                                 {inDraft ? <Check className="h-3.5 w-3.5" /> : <ListPlus className="h-3.5 w-3.5" />}
                               </Button>
                             )
                           })() : null}
-                          <Button variant="ghost" size="sm" className="h-7 w-7 shrink-0 p-0 text-white/75 hover:bg-white/10 hover:text-white" onClick={() => onToggleRowPlayback(job)} aria-label={isPlayingRow && !isAudioPaused ? 'Пауза' : 'Воспроизвести'}>
+                          <Button variant="ghost" size="sm" className="h-7 w-7 shrink-0 p-0 text-white/75 hover:bg-white/10 hover:text-white" onClick={() => onToggleRowPlayback(job)} aria-label={isPlayingRow && !isAudioPaused ? tr('Пауза', 'Pause') : tr('Воспроизвести', 'Play')}>
                             {isPlayingRow && !isAudioPaused ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
                           </Button>
-                          <Button variant="ghost" size="sm" className="h-7 w-7 shrink-0 p-0 text-red-400/80 hover:bg-red-500/15 hover:text-red-300" onClick={() => onRemoveJob(job.jobId)} disabled={job.status === 'running'} aria-label="Удалить">
+                          <Button variant="ghost" size="sm" className="h-7 w-7 shrink-0 p-0 text-red-400/80 hover:bg-red-500/15 hover:text-red-300" onClick={() => onRemoveJob(job.jobId)} disabled={job.status === 'running'} aria-label={tr('Удалить', 'Remove')}>
                             <Trash2 className="h-3.5 w-3.5" />
                           </Button>
                         </div>
                       </td>
                     </tr>
+                    {smartSetOpen && showTransitions && setEvaluation?.transitions[idx] && idx < jobs.length - 1 ? (() => {
+                      const t = setEvaluation.transitions[idx]!
+                      const badgeCls =
+                        t.level === 'good'
+                          ? 'border-emerald-400/35 bg-emerald-500/15 text-emerald-200'
+                          : t.level === 'warn'
+                            ? 'border-amber-400/35 bg-amber-500/15 text-amber-200'
+                            : 'border-red-400/35 bg-red-500/15 text-red-200'
+                      const energyArrow =
+                        t.energyDelta == null
+                          ? null
+                          : t.energyDelta >= 0.06
+                            ? '↗'
+                            : t.energyDelta <= -0.06
+                              ? '↘'
+                              : '→'
+                      return (
+                        <tr className="pointer-events-none select-none bg-[#070a10]/80">
+                          <td colSpan={12} className="border-b border-white/[0.04] px-4 py-0.5">
+                            <div className="flex flex-wrap items-center gap-2 font-mono text-[10px] leading-tight text-white/50">
+                              <span className={cn('rounded border px-1.5 py-[1px] font-semibold', badgeCls)}>
+                                {Math.round(t.score)}%
+                              </span>
+                              {t.keyLabel ? (
+                                <span className={t.keyLabel === '⚠' ? 'text-amber-300' : 'text-sky-300/90'}>
+                                  {t.keyLabel === '⚠' ? tr('⚠ ключ', '⚠ key') : `${tr('ключ', 'key')} ${t.keyLabel}`}
+                                </span>
+                              ) : null}
+                              {t.bpmDelta != null ? (
+                                <span>
+                                  {t.bpmHalfDouble ? '×2 ' : ''}Δ{Math.abs(t.bpmDelta).toFixed(1)} BPM
+                                </span>
+                              ) : null}
+                              {energyArrow ? <span>{tr('энергия', 'energy')} {energyArrow}</span> : null}
+                              {t.grooveSim != null ? (
+                                <span>{tr('грув', 'groove')} {Math.round(t.grooveSim * 100)}%</span>
+                              ) : null}
+                              {t.timbreSim != null ? (
+                                <span>{tr('тембр', 'timbre')} {Math.round(t.timbreSim * 100)}%</span>
+                              ) : null}
+                              {t.lufsDelta != null && Math.abs(t.lufsDelta) >= 3.5 ? (
+                                <span className="text-amber-300">
+                                  ⚠ {t.lufsDelta > 0 ? `+${t.lufsDelta.toFixed(1)}` : t.lufsDelta.toFixed(1)} dB
+                                </span>
+                              ) : null}
+                              {t.sameArtist ? (
+                                <span className="text-amber-300">{tr('⚠ артист', '⚠ artist')}</span>
+                              ) : null}
+                              {onAuditionTransition ? (() => {
+                                const pairId = `${job.jobId}->${jobs[idx + 1]!.jobId}`
+                                const active = auditioningPairId === pairId
+                                return (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation()
+                                      onAuditionTransition(job, jobs[idx + 1]!)
+                                    }}
+                                    className={cn(
+                                      'pointer-events-auto ml-auto inline-flex items-center gap-1 rounded border px-1.5 py-[1px] font-sans text-[10px] font-medium transition',
+                                      active
+                                        ? 'border-sky-400/50 bg-sky-500/25 text-sky-200'
+                                        : 'border-white/10 bg-white/[0.04] text-white/60 hover:bg-white/[0.12] hover:text-white',
+                                    )}
+                                    title={tr('Прослушать последние 12 сек этого трека и старт следующего', 'Audition last 12s of this track and start of next')}
+                                  >
+                                    <Play className="h-2.5 w-2.5" />
+                                    <span>{tr('Стык', 'Seam')}</span>
+                                  </button>
+                                )
+                              })() : null}
+                            </div>
+                          </td>
+                        </tr>
+                      )
+                    })() : null}
+                    </Fragment>
                   )
                 })}
               </tbody>
@@ -776,7 +932,7 @@ export function TrackTable({
               {tr('Время', 'Time')}: <span className="text-white/90">{formatDuration(totalDurationSeconds)}</span>
             </span>
             <span className="text-white/15">•</span>
-            <span title="Оценка длительности сета: примерно минус 20% от суммарной длительности треков (сведение / переходы / обрезка)">
+            <span title={tr('Оценка длительности сета: примерно минус 20% от суммарной длительности треков (сведение / переходы / обрезка)', 'Estimated set duration: about 20% less than the total track duration (mixing / transitions / trimming)')}>
               {tr('Сет', 'Set')} (~−20%): <span className="text-sky-300">{formatDuration(estimatedSetSeconds)}</span>
             </span>
             {checkedJobIds.length > 0 ? (
@@ -820,7 +976,7 @@ export function TrackTable({
                     className="inline-flex h-6 items-center gap-1 rounded-md border border-white/12 bg-white/[0.05] px-2 font-sans text-[10px] font-medium text-white/85 transition hover:bg-white/10"
                   >
                     <Tag className="h-3 w-3 text-amber-300" />
-                    Стиль
+                    {tr('Стиль', 'Genre')}
                   </button>
                 ) : null}
               </div>
@@ -841,16 +997,16 @@ export function TrackTable({
             className="w-[min(460px,92vw)] rounded-xl border border-white/12 bg-[#0d111a] p-5 shadow-[0_24px_64px_rgba(0,0,0,0.65)]"
             onMouseDown={(e) => e.stopPropagation()}
           >
-            <div className="text-base font-semibold text-white">Нужен анализ</div>
+            <div className="text-base font-semibold text-white">{tr('Нужен анализ', 'Analysis required')}</div>
             <div className="mt-2 text-sm text-white/60">
-              Для расстановки треков по тональности требуется проанализировать файлы.
+              {tr('Для расстановки треков по тональности требуется проанализировать файлы.', 'Sorting tracks by key requires analyzing the files.')}
             </div>
             <div className="mt-1.5 font-mono text-xs text-white/45">
-              Не проанализировано: <span className="text-amber-300">{missingTonalityCount}</span>
+              {tr('Не проанализировано:', 'Not analyzed:')} <span className="text-amber-300">{missingTonalityCount}</span>
             </div>
             <div className="mt-4 flex gap-2">
               <Button variant="secondary" className="flex-1" onClick={() => setNeedsAnalysisOpen(false)}>
-                Отмена
+                {tr('Отмена', 'Cancel')}
               </Button>
               <Button
                 className="flex-1 bg-sky-500 text-slate-950 hover:bg-sky-400"
@@ -865,7 +1021,7 @@ export function TrackTable({
                   })()
                 }}
               >
-                Провести анализ
+                {tr('Провести анализ', 'Analyze')}
               </Button>
             </div>
           </div>

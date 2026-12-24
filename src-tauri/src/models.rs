@@ -69,6 +69,8 @@ pub struct FileInfo {
   pub tag_rating: Option<String>,
   #[serde(rename = "tagAlbum")]
   pub tag_album: Option<String>,
+  #[serde(rename = "tagGenre")]
+  pub tag_genre: Option<String>,
 }
 
 /// Всё, что нужно узнать о файле за один вызов ffprobe.
@@ -78,6 +80,7 @@ pub struct FileSummary {
   pub artist: Option<String>,
   pub title: Option<String>,
   pub tag_album: Option<String>,
+  pub tag_genre: Option<String>,
   pub tag_bpm: Option<String>,
   pub tag_camelot_key: Option<String>,
   pub tag_rating: Option<String>,
