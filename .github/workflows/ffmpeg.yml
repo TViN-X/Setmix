@@ -294,10 +294,11 @@ jobs:
         run: |
           set -euo pipefail
           ls -lh artifacts/
-          if ! gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+          if ! gh release view "${RELEASE_TAG}" --repo "${{ github.repository }}" >/dev/null 2>&1; then
             gh release create "${RELEASE_TAG}" \
+              --repo "${{ github.repository }}" \
               --title "Setmix Audio-Only FFmpeg (${RELEASE_TAG})" \
               --notes "Minimal static audio-only FFmpeg ${FFMPEG_VERSION} builds (ffmpeg + ffprobe, no ffplay, no video codecs) used by Setmix on first launch. Built from official FFmpeg source (GPLv2+ / LGPLv2.1+) with libmp3lame, libopus, libvorbis, AAC, FLAC, ALAC, WAV, AIFF, WMA, and MJPEG/PNG/WebP cover support." \
               --latest=false
           fi
-          gh release upload "${RELEASE_TAG}" artifacts/* --clobber
+          gh release upload "${RELEASE_TAG}" artifacts/* --repo "${{ github.repository }}" --clobber
