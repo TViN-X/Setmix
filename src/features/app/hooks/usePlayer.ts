@@ -31,6 +31,10 @@ export function usePlayer(jobs: Job[]) {
   const prevVolumeRef = useRef(1)
   const audioRef = useRef<HTMLAudioElement>(null)
   const pendingSeekTailRef = useRef(false)
+  const pendingResumeRef = useRef<{ time: number; resume: boolean } | null>(null)
+  const lastRecoveryAtRef = useRef(0)
+  const activeBlobUrlRef = useRef<string | null>(null)
+  const activeBlobPathRef = useRef<string | null>(null)
   const auditionToJobRef = useRef<Job | null>(null)
   const [auditioningPairId, setAuditioningPairId] = useState<string | null>(null)
 
@@ -54,20 +58,61 @@ export function usePlayer(jobs: Job[]) {
   useEffect(() => {
     if (!playingJob || !audioRef.current) return
     const el = audioRef.current
-    const url = convertFileSrc(playingJob.inputPath)
-    el.src = url
-    queueMicrotask(() => {
-      setAudioCurrentTime(0)
-      setAudioDuration(playingJob.inputDurationSeconds ?? 0)
-    })
-    el.play().catch((err) => {
-      // При быстрой смене треков браузер иногда прерывает play вызовом pause.
-      if (err instanceof DOMException && err.name === 'AbortError') return
-      if (err instanceof Error && err.name === 'AbortError') return
-      console.error('[player] play failed', err, url, playingJob.inputPath)
-      setPlayingJob(null)
-    })
-    queueMicrotask(() => setIsAudioPaused(false))
+    const assetUrl = convertFileSrc(playingJob.inputPath)
+    const pathKey = normalizePathKey(playingJob.inputPath)
+    const controller = new AbortController()
+    let cancelled = false
+
+    const revokePrevBlob = () => {
+      if (activeBlobUrlRef.current) {
+        URL.revokeObjectURL(activeBlobUrlRef.current)
+        activeBlobUrlRef.current = null
+      }
+      activeBlobPathRef.current = null
+    }
+
+    const startWithUrl = (src: string) => {
+      el.src = src
+      queueMicrotask(() => {
+        setAudioCurrentTime(0)
+        setAudioDuration(playingJob.inputDurationSeconds ?? 0)
+      })
+      el.play().catch((err) => {
+        // При быстрой смене треков браузер иногда прерывает play вызовом pause.
+        if (err instanceof DOMException && err.name === 'AbortError') return
+        if (err instanceof Error && err.name === 'AbortError') return
+        console.error('[player] play failed', err, src, playingJob.inputPath)
+        setPlayingJob(null)
+      })
+      queueMicrotask(() => setIsAudioPaused(false))
+    }
+
+    revokePrevBlob()
+
+    // Загружаем текущий трек в память (Blob URL), чтобы запись тегов, звёзд или завершение анализа
+    // не обрывали и не заикали воспроизведение при замене файла на диске.
+    void fetch(assetUrl, { signal: controller.signal })
+      .then((res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`)
+        return res.blob()
+      })
+      .then((blob) => {
+        if (cancelled) return
+        const blobUrl = URL.createObjectURL(blob)
+        activeBlobUrlRef.current = blobUrl
+        activeBlobPathRef.current = pathKey
+        startWithUrl(blobUrl)
+      })
+      .catch((err) => {
+        if (cancelled || (err instanceof DOMException && err.name === 'AbortError')) return
+        // Фоллбек на прямой поток, если не удалось закэшировать файл в памяти.
+        startWithUrl(assetUrl)
+      })
+
+    return () => {
+      cancelled = true
+      controller.abort()
+    }
   }, [playingJob])
 
   useEffect(() => {
@@ -190,6 +235,19 @@ export function usePlayer(jobs: Job[]) {
     const onTimeUpdate = () => setAudioCurrentTime(el.currentTime)
     const onLoadedMetadata = () => {
       setAudioDuration(el.duration)
+      if (pendingResumeRef.current) {
+        const pending = pendingResumeRef.current
+        pendingResumeRef.current = null
+        const target = Number.isFinite(el.duration) && el.duration > 0
+          ? Math.min(Math.max(0, pending.time), Math.max(0, el.duration - 0.1))
+          : Math.max(0, pending.time)
+        el.currentTime = target
+        setAudioCurrentTime(target)
+        if (pending.resume) {
+          el.play().catch(() => {})
+        }
+        return
+      }
       if (pendingSeekTailRef.current && Number.isFinite(el.duration) && el.duration > 0) {
         pendingSeekTailRef.current = false
         const target = Math.max(0, el.duration - 12)
@@ -197,16 +255,47 @@ export function usePlayer(jobs: Job[]) {
         setAudioCurrentTime(target)
       }
     }
+    const reloadCurrentStream = () => {
+      const pj = playingJobRef.current
+      if (!pj) return
+      const now = Date.now()
+      if (now - lastRecoveryAtRef.current < 350) return
+      lastRecoveryAtRef.current = now
+      pendingResumeRef.current = { time: el.currentTime || 0, resume: !el.paused }
+      const baseUrl = convertFileSrc(pj.inputPath)
+      el.src = `${baseUrl}${baseUrl.includes('?') ? '&' : '?'}v=${now}`
+      el.load()
+    }
+    const onFileUpdated = (ev: Event) => {
+      const updatedPath = (ev as CustomEvent<string>).detail
+      const pj = playingJobRef.current
+      if (!pj || !updatedPath) return
+      const key = normalizePathKey(updatedPath)
+      if (normalizePathKey(pj.inputPath) !== key) return
+      // Если трек играет из Blob-кэша в памяти — запись тегов/звёзд никак не влияет на звук.
+      if (activeBlobUrlRef.current && activeBlobPathRef.current === key) return
+      reloadCurrentStream()
+    }
+    const onError = () => {
+      const pj = playingJobRef.current
+      if (!pj) return
+      if (Date.now() - lastRecoveryAtRef.current < 1500) return
+      reloadCurrentStream()
+    }
     const onDurationChange = () => setAudioDuration(el.duration)
     el.addEventListener('ended', onEnded)
     el.addEventListener('timeupdate', onTimeUpdate)
     el.addEventListener('loadedmetadata', onLoadedMetadata)
     el.addEventListener('durationchange', onDurationChange)
+    el.addEventListener('error', onError)
+    window.addEventListener('setmix:file-updated', onFileUpdated)
     return () => {
       el.removeEventListener('ended', onEnded)
       el.removeEventListener('timeupdate', onTimeUpdate)
       el.removeEventListener('loadedmetadata', onLoadedMetadata)
       el.removeEventListener('durationchange', onDurationChange)
+      el.removeEventListener('error', onError)
+      window.removeEventListener('setmix:file-updated', onFileUpdated)
     }
   }, [])
 
@@ -313,6 +402,13 @@ export function usePlayer(jobs: Job[]) {
     setIsAudioPaused(false)
   }, [])
 
+  /** Восстанавливает воспроизведение трека с конкретной позиции (например, при закрытии редактора сетки). */
+  const resumeJobAt = useCallback((job: Job, timeMs: number, playing: boolean) => {
+    pendingResumeRef.current = { time: Math.max(0, timeMs / 1000), resume: playing }
+    setPlayingJob(job)
+    setIsAudioPaused(!playing)
+  }, [])
+
   return {
     audioRef,
     playingJob,
@@ -337,6 +433,7 @@ export function usePlayer(jobs: Job[]) {
     seek,
     togglePause,
     auditionTransition,
+    resumeJobAt,
     auditioningPairId,
   }
 }

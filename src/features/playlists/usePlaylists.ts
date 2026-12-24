@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useI18n } from '../../lib/i18n'
 import {
+  clearLibrary as clearLibraryBackend,
   createPlaylistId,
   deletePlaylist as deletePlaylistBackend,
   listPlaylistFolders,
@@ -319,6 +320,16 @@ export function usePlaylists() {
     if (mountedRef.current) setFolders(sortFolders(saved))
   }, [])
 
+  const clearLibrary = useCallback(async () => {
+    await clearLibraryBackend()
+    playlistsRef.current = []
+    foldersRef.current = []
+    if (mountedRef.current) {
+      setPlaylists([])
+      setFolders([])
+    }
+  }, [])
+
   return {
     playlists,
     folders,
@@ -341,5 +352,6 @@ export function usePlaylists() {
     renameFolder,
     deleteFolder,
     moveFolder,
+    clearLibrary,
   }
 }

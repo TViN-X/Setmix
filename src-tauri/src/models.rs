@@ -234,4 +234,8 @@ pub struct ExportSetProgressEvent {
   pub current: usize,
   pub total: usize,
   pub name: String,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub percent: Option<f64>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub speed_mb_s: Option<f64>,
 }

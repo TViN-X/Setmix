@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-list-denon-playlists"
+description = "Enables the list_denon_playlists command without any pre-configured scope."
+commands.allow = ["list_denon_playlists"]
+
+[[permission]]
+identifier = "deny-list-denon-playlists"
+description = "Denies the list_denon_playlists command without any pre-configured scope."
+commands.deny = ["list_denon_playlists"]

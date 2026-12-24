@@ -35,6 +35,8 @@ fn main() {
       denon_net::discover_denon_devices,
       denon_net::list_denon_drives,
       denon_net::export_denon_network,
+      denon_net::list_denon_playlists,
+      denon_net::delete_denon_playlist,
       probe::get_file_infos,
       probe::get_file_infos_enriched,
       probe::scan_dropped_paths,
@@ -51,6 +53,7 @@ fn main() {
       playlists::list_playlists,
       playlists::save_playlist,
       playlists::delete_playlist,
+      playlists::clear_library,
       playlists::list_playlist_folders,
       playlists::save_playlist_folders,
       playlists::grant_playlist_assets,
@@ -64,6 +67,21 @@ fn main() {
       updater::download_and_open_update,
       updater::open_external_url
     ])
+    .on_window_event(|window, event| {
+      if window.label() != "main" {
+        return;
+      }
+      if matches!(
+        event,
+        tauri::WindowEvent::Resized(_)
+          | tauri::WindowEvent::Moved(_)
+          | tauri::WindowEvent::CloseRequested { .. }
+      ) {
+        if let Some(win) = window.app_handle().get_webview_window("main") {
+          splash::save_window_state(window.app_handle(), &win);
+        }
+      }
+    })
     .setup(|app| {
       // Make sure we never show an empty main window before frontend is ready.
       if let Some(main_win) = app.get_webview_window("main") {

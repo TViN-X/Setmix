@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
 import { invoke } from '@tauri-apps/api/core'
 import { CheckCircle2, Download, ExternalLink, FileAudio, RefreshCw, X } from 'lucide-react'
@@ -48,7 +48,7 @@ import { usePlayer } from './features/app/hooks/usePlayer'
 import { useWindowControls } from './features/app/hooks/useWindowControls'
 import { useConversionQueue } from './features/app/hooks/useConversionQueue'
 import { useTagEditor } from './features/app/hooks/useTagEditor'
-import { isJobAnalyzed, useAudioAnalysis } from './features/app/hooks/useAudioAnalysis'
+import { isJobAnalyzed, isTrackFullyAnalyzed, useAudioAnalysis } from './features/app/hooks/useAudioAnalysis'
 import { useTrackCovers } from './features/app/hooks/useTrackCovers'
 import { useTrackWaves } from './features/app/hooks/useTrackWaves'
 import { PlaylistLibraryModal } from './features/playlists/PlaylistLibraryModal'
@@ -164,10 +164,12 @@ function App() {
     movePlaylistToFolder,
     appendTracksToPlaylist,
     createFolder,
+    updateFolderTracks,
     appendTracksToFolder,
     renameFolder,
     deleteFolder,
     moveFolder,
+    clearLibrary,
   } = playlistsStore
   const [trackDragOverPlaylistId, setTrackDragOverPlaylistId] = useState<string | null>(null)
   const [newTracksAnalyzePrompt, setNewTracksAnalyzePrompt] = useState<{ jobIds: string[]; count: number } | null>(null)
@@ -200,6 +202,7 @@ function App() {
   const [playlistLibraryOpen, setPlaylistLibraryOpen] = useState(false)
   const [playlistNameDialogOpen, setPlaylistNameDialogOpen] = useState(false)
   const [beatGridJobId, setBeatGridJobId] = useState<string | null>(null)
+  const [beatGridHandoff, setBeatGridHandoff] = useState<{ timeMs: number; playing: boolean }>({ timeMs: 0, playing: false })
   const [newPlaylistInitialName, setNewPlaylistInitialName] = useState('')
   const [isLoadingPlaylist, setIsLoadingPlaylist] = useState(false)
   const [playlistNotice, setPlaylistNotice] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null)
@@ -398,6 +401,7 @@ function App() {
     seek,
     togglePause,
     auditionTransition,
+    resumeJobAt,
     auditioningPairId,
   } = player
 
@@ -534,6 +538,42 @@ function App() {
     isConverting,
     isAnalyzingFiles,
   })
+  const autoAnalyzingPathsRef = useRef<Set<string>>(new Set())
+  useEffect(() => {
+    const currentPath = playingJob?.inputPath
+    if (!currentPath || isConverting || isAnalyzingFiles) return
+    const key = currentPath.replace(/\\/g, '/').toLowerCase()
+    if (autoAnalyzingPathsRef.current.has(key)) return
+    let cancelled = false
+    void (async () => {
+      const fully = await isTrackFullyAnalyzed(currentPath)
+      if (cancelled || fully || autoAnalyzingPathsRef.current.has(key)) return
+      autoAnalyzingPathsRef.current.add(key)
+      try {
+        await analyzeLibraryPaths(
+          [{ inputPath: currentPath, inputName: playingJob.inputName || basename(currentPath) }],
+          (inputPath, bpm, camelotKey) => {
+            const norm = (p: string) => p.replace(/\\/g, '/').toLowerCase()
+            const k = norm(inputPath)
+            setJobs((cur) =>
+              cur.map((j) =>
+                norm(j.inputPath) === k
+                  ? { ...j, analysisBpm: bpm ?? j.analysisBpm, analysisCamelotKey: camelotKey ?? j.analysisCamelotKey }
+                  : j,
+              ),
+            )
+            bumpAnalysisRevision(playingJob.jobId)
+          },
+        )
+      } finally {
+        autoAnalyzingPathsRef.current.delete(key)
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [playingJob?.inputPath, playingJob?.inputName, playingJob?.jobId, isConverting, isAnalyzingFiles, analyzeLibraryPaths, bumpAnalysisRevision])
+
   const {
     tagEditorOpen,
     tagEditorLoading,
@@ -1507,10 +1547,20 @@ function App() {
             <BeatGridEditorModal
               open
               job={jobs.find((j) => j.jobId === beatGridJobId) ?? null}
-              onClose={() => setBeatGridJobId(null)}
+              sharedAudioRef={playingJob?.jobId === beatGridJobId ? audioRef : undefined}
+              onClose={(handoff) => {
+                const closingJob = jobs.find((j) => j.jobId === beatGridJobId) ?? null
+                setBeatGridJobId(null)
+                setBeatGridHandoff({ timeMs: 0, playing: false })
+                if (closingJob && handoff) {
+                  resumeJobAt(closingJob, handoff.timeMs, handoff.playing)
+                }
+              }}
               volume={volume}
               onVolumeChange={changeVolume}
               onToggleMute={onToggleMute}
+              initialTimeMs={beatGridHandoff.timeMs}
+              initialPlaying={beatGridHandoff.playing}
               onAnalysisSynced={(jobId, bpm) => {
                 // Единая система анализа: BPM, посчитанный/прочитанный в
                 // редакторе, уходит в таблицу, если там его нет или он иной.
@@ -1543,6 +1593,20 @@ function App() {
             osDragOverPlaylistId={osDragPlaylistId}
             isAnalyzing={isAnalyzingFiles}
             onAnalyzeLibrary={() => setLibraryAnalyzeModalOpen(true)}
+            onClearLibrary={async () => {
+              try {
+                await clearLibrary()
+                setActivePlaylistId(null)
+                setSelectedFolderId(null)
+                setActivePlaylistBaseline(null)
+                setJobs([])
+                setCheckedJobIds([])
+                setSelectedJobId(null)
+                setPlaylistNotice({ kind: 'ok', text: tr('Библиотека и база анализа очищены', 'Library and analysis database cleared') })
+              } catch (e) {
+                setPlaylistNotice({ kind: 'error', text: String(e) })
+              }
+            }}
             onSelectDraft={detachActivePlaylist}
             onSelectFolder={(folder) => void loadFolderIntoTable(folder)}
             onOpenPlaylist={(playlist) => {
@@ -1645,6 +1709,12 @@ function App() {
             persistRatingForJob={persistRatingForJob}
             onRemoveSelected={onRemoveSelected}
             onOpenContextMenu={(jobId, x, y) => setTaskContextMenu({ x, y, jobId })}
+            onOpenBeatGridEditor={(jobId) => {
+              // Если играет именно этот трек — переиспользуем общий <audio> без остановки и заикания.
+              if (playingJob && playingJob.jobId !== jobId) stopPlayback()
+              setBeatGridHandoff({ timeMs: 0, playing: false })
+              setBeatGridJobId(jobId)
+            }}
             onTrackDragOverPlaylist={setTrackDragOverPlaylistId}
             onDropTracksToPlaylist={(playlistId, draggedJobs) => {
               void handleDropTracksToPlaylist(playlistId, draggedJobs)
@@ -1731,8 +1801,9 @@ function App() {
         isDraftView={isDraftView}
         onOpenTagEditor={openTagEditor}
         onOpenBeatGridEditor={(jobId) => {
-          // Редактор заменяет основное окно и играет свой звук — фоновый плеер останавливаем.
-          stopPlayback()
+          // Если играет именно этот трек — переиспользуем общий <audio> без остановки и заикания.
+          if (playingJob && playingJob.jobId !== jobId) stopPlayback()
+          setBeatGridHandoff({ timeMs: 0, playing: false })
           setBeatGridJobId(jobId)
         }}
         onToggleRowPlayback={onToggleRowPlayback}
@@ -2291,27 +2362,34 @@ function App() {
       {/* Модальное окно анализа всей библиотеки */}
       {libraryAnalyzeModalOpen
         ? (() => {
+            const normKey = (p: string) => p.replace(/\\/g, '/').toLowerCase()
             const uniqueByPath = new Map<string, { inputPath: string; inputName: string; analyzed: boolean }>()
-            for (const pl of playlists) {
-              for (const t of pl.tracks) {
-                if (!uniqueByPath.has(t.inputPath)) {
-                  uniqueByPath.set(t.inputPath, {
-                    inputPath: t.inputPath,
-                    inputName: t.inputName || basename(t.inputPath),
-                    analyzed: isJobAnalyzed(t),
-                  })
-                }
-              }
-            }
-            for (const j of jobs) {
-              if (!uniqueByPath.has(j.inputPath)) {
-                uniqueByPath.set(j.inputPath, {
-                  inputPath: j.inputPath,
-                  inputName: j.inputName || basename(j.inputPath),
-                  analyzed: isJobAnalyzed(j),
+            const addUnique = (t: {
+              inputPath: string
+              inputName?: string | null
+              analysisBpm?: string | null
+              analysisCamelotKey?: string | null
+            }) => {
+              const key = normKey(t.inputPath)
+              const analyzed = isJobAnalyzed(t)
+              const existing = uniqueByPath.get(key)
+              if (!existing) {
+                uniqueByPath.set(key, {
+                  inputPath: t.inputPath,
+                  inputName: t.inputName || basename(t.inputPath),
+                  analyzed,
                 })
+              } else if (analyzed && !existing.analyzed) {
+                existing.analyzed = true
               }
             }
+            for (const pl of playlists) {
+              for (const t of pl.tracks) addUnique(t)
+            }
+            for (const folder of folders) {
+              for (const t of folder.tracks ?? []) addUnique(t)
+            }
+            for (const j of jobs) addUnique(j)
             const allItems = Array.from(uniqueByPath.values())
             const missingItems = allItems.filter((it) => !it.analyzed)
 
@@ -2321,22 +2399,23 @@ function App() {
               const updates = new Map<string, { bpm: string | null; key: string | null }>()
               void (async () => {
                 await analyzeLibraryPaths(items, (inputPath, bpm, camelotKey) => {
-                  updates.set(inputPath, { bpm, key: camelotKey })
+                  const key = normKey(inputPath)
+                  updates.set(key, { bpm, key: camelotKey })
                   setJobs((cur) =>
                     cur.map((j) =>
-                      j.inputPath === inputPath
+                      normKey(j.inputPath) === key
                         ? { ...j, analysisBpm: bpm, analysisCamelotKey: camelotKey }
                         : j,
                     ),
                   )
-                  const matchingJob = jobs.find((j) => j.inputPath === inputPath)
+                  const matchingJob = jobs.find((j) => normKey(j.inputPath) === key)
                   if (matchingJob) bumpAnalysisRevision(matchingJob.jobId)
                 })
                 if (updates.size === 0) return
                 for (const pl of playlists) {
                   let changed = false
                   const nextTracks = pl.tracks.map((t) => {
-                    const u = updates.get(t.inputPath)
+                    const u = updates.get(normKey(t.inputPath))
                     if (!u) return t
                     if (t.analysisBpm === u.bpm && t.analysisCamelotKey === u.key) return t
                     changed = true
@@ -2345,6 +2424,25 @@ function App() {
                   if (changed) {
                     try {
                       await saveExistingPlaylist(pl, nextTracks)
+                    } catch {
+                      /* ignore */
+                    }
+                  }
+                }
+                for (const folder of folders) {
+                  const fTracks = folder.tracks ?? []
+                  if (fTracks.length === 0) continue
+                  let changed = false
+                  const nextTracks = fTracks.map((t) => {
+                    const u = updates.get(normKey(t.inputPath))
+                    if (!u) return t
+                    if (t.analysisBpm === u.bpm && t.analysisCamelotKey === u.key) return t
+                    changed = true
+                    return { ...t, analysisBpm: u.bpm, analysisCamelotKey: u.key }
+                  })
+                  if (changed) {
+                    try {
+                      await updateFolderTracks(folder.id, nextTracks)
                     } catch {
                       /* ignore */
                     }

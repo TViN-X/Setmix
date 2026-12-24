@@ -405,62 +405,74 @@ fn scan_folder(dir: &Path, depth: usize) -> Option<DroppedFolderNode> {
 /// Разбирает пути, перетащенные из ОС: разделяет отдельные аудиофайлы
 /// и рекурсивно сканирует папки (с подпапками) для таблицы и библиотеки.
 #[tauri::command]
-pub fn scan_dropped_paths(paths: Vec<String>) -> Result<DroppedScanResult, String> {
-  let mut audio_files: Vec<String> = Vec::new();
-  let mut folders: Vec<DroppedFolderNode> = Vec::new();
-  for raw in paths {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-      continue;
-    }
-    let p = PathBuf::from(trimmed);
-    if p.is_dir() {
-      if let Some(node) = scan_folder(&p, 0) {
-        folders.push(node);
+pub async fn scan_dropped_paths(paths: Vec<String>) -> Result<DroppedScanResult, String> {
+  tauri::async_runtime::spawn_blocking(move || {
+    let mut audio_files: Vec<String> = Vec::new();
+    let mut folders: Vec<DroppedFolderNode> = Vec::new();
+    for raw in paths {
+      let trimmed = raw.trim();
+      if trimmed.is_empty() {
+        continue;
       }
-    } else if p.is_file() && is_supported_audio_file(&p) {
-      audio_files.push(p.to_string_lossy().into_owned());
+      let p = PathBuf::from(trimmed);
+      if p.is_dir() {
+        if let Some(node) = scan_folder(&p, 0) {
+          folders.push(node);
+        }
+      } else if p.is_file() && is_supported_audio_file(&p) {
+        audio_files.push(p.to_string_lossy().into_owned());
+      }
     }
-  }
-  Ok(DroppedScanResult { audio_files, folders })
+    Ok(DroppedScanResult { audio_files, folders })
+  })
+  .await
+  .map_err(|e| format!("Ошибка фонового сканирования: {e}"))?
 }
 
 #[tauri::command]
-pub fn get_file_infos(app: AppHandle, paths: Vec<String>) -> Result<Vec<FileInfo>, String> {
-  let ffprobe_bin = crate::ffmpeg::resolve_binary(&app, "ffprobe")?;
-  let file_paths: Vec<String> = paths
-    .into_iter()
-    .filter(|p| !Path::new(p).is_dir())
-    .collect();
-  allow_asset_access(&app, &file_paths);
-  file_paths
-    .into_par_iter()
-    .map(|p| -> Result<FileInfo, String> {
-      let path = PathBuf::from(&p);
-      let meta = std::fs::metadata(&path).map_err(|e| format!("Не удалось прочитать файл: {p} ({e})"))?;
-      let name = file_name_of(&path, &p);
-      let summary = probe_file_summary(&ffprobe_bin, &path);
-      Ok(file_info_from_summary(p, name, meta.len(), summary))
-    })
-    .collect::<Result<Vec<_>, _>>()
-}
-
-#[tauri::command]
-pub fn get_file_infos_enriched(app: AppHandle, paths: Vec<String>) -> Result<Vec<FileInfo>, String> {
-  let ffprobe_bin = crate::ffmpeg::resolve_binary(&app, "ffprobe")?;
-  allow_asset_access(&app, &paths);
-  Ok(
-    paths
+pub async fn get_file_infos(app: AppHandle, paths: Vec<String>) -> Result<Vec<FileInfo>, String> {
+  tauri::async_runtime::spawn_blocking(move || {
+    let ffprobe_bin = crate::ffmpeg::resolve_binary(&app, "ffprobe")?;
+    let file_paths: Vec<String> = paths
+      .into_iter()
+      .filter(|p| !Path::new(p).is_dir())
+      .collect();
+    allow_asset_access(&app, &file_paths);
+    file_paths
       .into_par_iter()
-      .filter_map(|p| {
+      .map(|p| -> Result<FileInfo, String> {
         let path = PathBuf::from(&p);
-        let meta = std::fs::metadata(&path).ok()?;
+        let meta = std::fs::metadata(&path).map_err(|e| format!("Не удалось прочитать файл: {p} ({e})"))?;
         let name = file_name_of(&path, &p);
         let summary = probe_file_summary(&ffprobe_bin, &path);
-        Some(file_info_from_summary(p, name, meta.len(), summary))
+        Ok(file_info_from_summary(p, name, meta.len(), summary))
       })
-      .collect(),
-  )
+      .collect::<Result<Vec<_>, _>>()
+  })
+  .await
+  .map_err(|e| format!("Ошибка фонового чтения метаданных: {e}"))?
+}
+
+#[tauri::command]
+pub async fn get_file_infos_enriched(app: AppHandle, paths: Vec<String>) -> Result<Vec<FileInfo>, String> {
+  tauri::async_runtime::spawn_blocking(move || {
+    let ffprobe_bin = crate::ffmpeg::resolve_binary(&app, "ffprobe")?;
+    allow_asset_access(&app, &paths);
+    Ok(
+      paths
+        .into_par_iter()
+        .filter_map(|p| {
+          let path = PathBuf::from(&p);
+          let meta = std::fs::metadata(&path).ok()?;
+          let name = file_name_of(&path, &p);
+          let summary = probe_file_summary(&ffprobe_bin, &path);
+          Some(file_info_from_summary(p, name, meta.len(), summary))
+        })
+        .collect(),
+    )
+  })
+  .await
+  .map_err(|e| format!("Ошибка фонового чтения метаданных: {e}"))?
 }
 
 #[tauri::command]

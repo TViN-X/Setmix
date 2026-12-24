@@ -146,6 +146,8 @@ pub fn export_set(app: AppHandle, params: ExportSetParams) -> Result<(), String>
               .and_then(|s| s.to_str())
               .unwrap_or("")
               .to_string(),
+            percent: Some(((idx + 1) as f64 / total.max(1) as f64) * 100.0),
+            speed_mb_s: None,
           },
         );
 

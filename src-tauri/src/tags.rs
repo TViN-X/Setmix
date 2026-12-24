@@ -199,9 +199,8 @@ pub fn get_file_tags(app: AppHandle, path: String) -> Result<FileTags, String> {
   probe_file_tags(&ffprobe_bin, &input_path)
 }
 
-#[tauri::command]
-pub fn set_file_tags(path: String, tags: FileTagsUpdate) -> Result<(), String> {
-  let input_path = PathBuf::from(&path);
+fn set_file_tags_inner(path: &str, tags: &FileTagsUpdate) -> Result<(), String> {
+  let input_path = PathBuf::from(path);
   if !input_path.exists() {
     return Err(format!("Файл не найден: {}", path));
   }
@@ -273,6 +272,15 @@ pub fn set_file_tags(path: String, tags: FileTagsUpdate) -> Result<(), String> {
     );
   }
 
+  Ok(())
+}
+
+#[tauri::command]
+pub fn set_file_tags(app: AppHandle, path: String, tags: FileTagsUpdate) -> Result<(), String> {
+  set_file_tags_inner(&path, &tags)?;
+  // Обновляем сигнатуру (file_size / modified_ms) в кэше анализа,
+  // чтобы правка тегов или звёзд не сбрасывала BPM/Key/сетку/волну.
+  crate::analysis::refresh_analysis_signature(&app, &path);
   Ok(())
 }
 
@@ -381,7 +389,7 @@ mod tests {
       let path = dir.join(format!("track.{ext}"));
       convert(&ffmpeg, &src, &path, &args);
       let before = audio_md5(&ffmpeg, &path);
-      set_file_tags(path.to_string_lossy().into_owned(), update_full()).unwrap_or_else(|e| panic!("{ext}: {e}"));
+      set_file_tags_inner(&path.to_string_lossy(), &update_full()).unwrap_or_else(|e| panic!("{ext}: {e}"));
       assert_full(&path);
       assert_eq!(before, audio_md5(&ffmpeg, &path), "звук {ext} изменился при записи тегов");
       assert!(!dir.join(format!("track.tags.tmp.{ext}")).exists());
@@ -392,7 +400,7 @@ mod tests {
         bpm: Some(String::new()),
         ..FileTagsUpdate::default()
       };
-      set_file_tags(path.to_string_lossy().into_owned(), partial).unwrap_or_else(|e| panic!("{ext}: {e}"));
+      set_file_tags_inner(&path.to_string_lossy(), &partial).unwrap_or_else(|e| panic!("{ext}: {e}"));
       let t = read_lofty_tags(&path).unwrap();
       assert_eq!(t.title.as_deref(), Some("Only Title"), "{ext}");
       assert_eq!(t.artist.as_deref(), Some("New Artist"), "{ext}: artist не должен трогаться");
@@ -400,7 +408,7 @@ mod tests {
       assert_eq!(t.bpm, None, "{ext}: bpm должен очиститься");
       assert_eq!(t.initial_key.as_deref(), Some("8A"));
       let bad = FileTagsUpdate { rating: Some("9".into()), ..FileTagsUpdate::default() };
-      assert!(set_file_tags(path.to_string_lossy().into_owned(), bad).is_err());
+      assert!(set_file_tags_inner(&path.to_string_lossy(), &bad).is_err());
       assert_eq!(read_lofty_tags(&path).unwrap().title.as_deref(), Some("Only Title"));
     }
     let _ = fs::remove_dir_all(&dir);
@@ -437,7 +445,7 @@ mod tests {
           cover_art: Some(img.map(|p| p.to_string_lossy().into_owned())),
           ..FileTagsUpdate::default()
         };
-        set_file_tags(path.to_string_lossy().into_owned(), tags).unwrap_or_else(|e| panic!("{ext}: {e}"));
+        set_file_tags_inner(&path.to_string_lossy(), &tags).unwrap_or_else(|e| panic!("{ext}: {e}"));
       };
       set_cover(Some(&red));
       let tagged = read_from_path(&path).unwrap();
@@ -452,7 +460,7 @@ mod tests {
       assert_eq!(pics[0].mime_type(), Some(&MimeType::Jpeg), "{ext}");
       assert!(pics[0].data().starts_with(&[0xFF, 0xD8]), "{ext}");
       // Без cover_art обложка сохраняется.
-      set_file_tags(path.to_string_lossy().into_owned(), update_full()).unwrap();
+      set_file_tags_inner(&path.to_string_lossy(), &update_full()).unwrap();
       let tagged = read_from_path(&path).unwrap();
       assert_eq!(tagged.tags().iter().map(|t| t.picture_count()).sum::<u32>(), 1, "{ext}");
       set_cover(None);

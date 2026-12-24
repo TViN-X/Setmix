@@ -108,5 +108,10 @@ export async function setFileTags(path: string, tags: SetFileTagsInput) {
   // Ошибку записи файла нужно показать пользователю, а не скрывать за локальной копией.
   await invoke<void>('set_file_tags', { path, tags })
   updateFallbackTags(path, tags)
+  try {
+    window.dispatchEvent(new CustomEvent('setmix:file-updated', { detail: path }))
+  } catch {
+    // ignore event errors
+  }
 }
 

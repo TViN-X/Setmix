@@ -303,6 +303,10 @@ export async function deletePlaylist(id: string) {
   return invoke<boolean>('delete_playlist', { id })
 }
 
+export async function clearLibrary() {
+  return invoke<void>('clear_library')
+}
+
 export async function listPlaylistFolders() {
   return invoke<PlaylistFolder[]>('list_playlist_folders')
 }

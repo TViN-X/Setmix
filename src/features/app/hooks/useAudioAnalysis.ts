@@ -21,6 +21,30 @@ export function isJobAnalyzed(job: { analysisBpm?: string | null; analysisCamelo
   return bpmOk || keyOk
 }
 
+/**
+ * Полная проверка анализа по кэшу БД: учитывает не только BPM/Key,
+ * но и наличие вейвформы, длительности, binsPerSecond и features.
+ */
+export async function isTrackFullyAnalyzed(inputPath: string): Promise<boolean> {
+  try {
+    const a = await getTrackAnalysis(inputPath)
+    if (!a) return false
+    return (
+      Number.isFinite(a.bpm) &&
+      a.bpm > 0 &&
+      Number.isFinite(a.durationMs) &&
+      a.durationMs > 0 &&
+      Number.isFinite(a.binsPerSecond) &&
+      a.binsPerSecond > 0 &&
+      typeof a.waveform === 'string' &&
+      a.waveform.length > 0 &&
+      a.features != null
+    )
+  } catch {
+    return false
+  }
+}
+
 // 2 потока дают хорошее ускорение и оставляют запас CPU для плавного UI и плеера.
 const ANALYSIS_CONCURRENCY = 2
 
@@ -39,7 +63,7 @@ async function analyzeSingleTrack(params: {
   const prevCachedPromise = getTrackAnalysis(inputPath).catch(() => null)
   const [prevCached, fullRaw] = await Promise.all([
     prevCachedPromise,
-    analyzeTrack(inputPath, null, true, bpmRange.min, bpmRange.max),
+    analyzeTrack(inputPath, null, true, bpmRange.min, bpmRange.max, bpmRange.profile ?? null),
   ])
 
   if (isCancelled()) return { bpm: null, camelotKey: null, tagWarning: null }
@@ -336,7 +360,14 @@ export function useAudioAnalysis(params: {
       const eligible = jobs.filter((job) => job.status !== 'running' && jobIds.includes(job.jobId))
       if (eligible.length === 0) return
 
-      const analyzedCount = eligible.filter(isJobAnalyzed).length
+      const checks = await Promise.all(
+        eligible.map(async (job) => {
+          const hasTags = isJobAnalyzed(job)
+          const hasFull = await isTrackFullyAnalyzed(job.inputPath)
+          return hasTags && hasFull
+        }),
+      )
+      const analyzedCount = checks.filter(Boolean).length
       const unanalyzedCount = eligible.length - analyzedCount
 
       // Всегда открываем диалог перед стартом анализа, чтобы можно было выбрать диапазон BPM.

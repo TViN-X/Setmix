@@ -12,6 +12,7 @@ import {
   Play,
   RefreshCw,
   Save,
+  SlidersHorizontal,
   Sparkles,
   Star,
   Tag,
@@ -90,6 +91,7 @@ type TrackTableProps = {
   onUndoSmartSet?: () => void
   onAuditionTransition?: (fromJob: Job, toJob: Job) => void
   auditioningPairId?: string | null
+  onOpenBeatGridEditor?: (jobId: string) => void
 }
 
 export function TrackTable({
@@ -151,6 +153,7 @@ export function TrackTable({
   onUndoSmartSet,
   onAuditionTransition,
   auditioningPairId = null,
+  onOpenBeatGridEditor,
 }: TrackTableProps) {
   const { tr } = useI18n()
   const [showTransitions, setShowTransitions] = useState(true)
@@ -217,12 +220,12 @@ export function TrackTable({
       <div className="relative flex h-full min-h-0 flex-col overflow-hidden rounded-xl border border-white/[0.08] bg-[#0b0f17]">
         {/* Единая компактная верхняя панель инструментов */}
         <div className="relative shrink-0 border-b border-white/[0.08] bg-[#0d111a] px-3 py-2">
-          <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-nowrap items-center justify-between gap-2 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
             {/* Левая группа: контекст сета/черновика + Сохранить/Создать + Добавить файлы */}
-            <div className="flex min-w-0 flex-wrap items-center gap-2">
-              <div className="flex min-w-0 items-center gap-1.5 rounded-lg border border-white/[0.08] bg-black/30 px-2.5 py-1">
+            <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-1.5">
+              <div className="flex min-w-0 max-w-[240px] shrink items-center gap-1.5 rounded-lg border border-white/[0.08] bg-black/30 px-2 py-1">
                 <span
-                  className="max-w-[200px] truncate text-xs font-semibold text-white"
+                  className="min-w-0 truncate text-xs font-semibold text-white"
                   title={activePlaylistName ?? activeFolderName ?? tr('Черновик', 'Draft')}
                 >
                   {activePlaylistName ?? activeFolderName ?? tr('Черновик', 'Draft')}
@@ -252,7 +255,7 @@ export function TrackTable({
                   disabled={jobs.length === 0 || isConverting || playlistBusy || !activePlaylistDirty}
                   title={activePlaylistDirty ? tr('Сохранить изменения в сет', 'Save changes to set') : tr('Изменений нет', 'No changes')}
                   className={cn(
-                    'inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-40',
+                    'inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-2 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-40',
                     activePlaylistDirty
                       ? 'border-emerald-400/45 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
                       : 'border-white/[0.08] bg-white/[0.03] text-white/60',
@@ -267,19 +270,19 @@ export function TrackTable({
                   onClick={onNewPlaylist}
                   disabled={isConverting || playlistBusy}
                   title={tr('Сохранить текущие треки как новый сет', 'Save current tracks as a new set')}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-sky-400/35 bg-sky-500/12 px-2.5 text-xs font-medium text-sky-200 transition hover:bg-sky-500/22 disabled:opacity-40"
+                  className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-sky-400/35 bg-sky-500/12 px-2 text-xs font-medium text-sky-200 transition hover:bg-sky-500/22 disabled:opacity-40"
                 >
                   <FilePlus2 className="h-3.5 w-3.5" />
                   <span>{tr('Создать сет', 'New set')}</span>
                 </button>
               ) : null}
 
-              <div className="mx-0.5 h-5 w-px bg-white/[0.08]" />
+              <div className="mx-0.5 h-5 w-px shrink-0 bg-white/[0.08]" />
 
               <button
                 type="button"
                 onClick={onPickFiles}
-                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/[0.1] bg-white/[0.05] px-2.5 text-xs font-medium text-white/90 transition hover:bg-white/[0.1]"
+                className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-white/[0.1] bg-white/[0.05] px-2 text-xs font-medium text-white/90 transition hover:bg-white/[0.1]"
               >
                 <FolderOpen className="h-3.5 w-3.5 text-sky-300" />
                 <span>{tr('Добавить файлы', 'Add files')}</span>
@@ -288,12 +291,12 @@ export function TrackTable({
 
             {/* Правая группа: действия над треками */}
             {jobs.length > 0 ? (
-              <div className="flex flex-wrap items-center gap-1.5">
+              <div className="flex shrink-0 flex-nowrap items-center gap-1.5">
                 <button
                   type="button"
                   onClick={() => void onAnalyzeFiles()}
                   disabled={isConverting || isAnalyzingFiles || analysisTargetCount === 0}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/[0.1] bg-white/[0.04] px-2.5 text-xs font-medium text-white/85 transition hover:bg-white/[0.1] disabled:cursor-not-allowed disabled:opacity-40"
+                  className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-white/[0.1] bg-white/[0.04] px-2 text-xs font-medium text-white/85 transition hover:bg-white/[0.1] disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   <Sparkles className="h-3.5 w-3.5 text-indigo-300" />
                   <span>
@@ -321,7 +324,7 @@ export function TrackTable({
                   disabled={jobs.length <= 1 || isConverting}
                   title={tr('Интеллектуальная сборка сета (тональность, темп, энергия, грув)', 'Smart set builder (key, tempo, energy, groove)')}
                   className={cn(
-                    'inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-40',
+                    'inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-2 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-40',
                     smartSetOpen
                       ? 'border-teal-400/50 bg-teal-500/20 text-teal-200'
                       : 'border-white/[0.1] bg-white/[0.04] text-white/85 hover:bg-white/[0.1]',
@@ -356,7 +359,7 @@ export function TrackTable({
                   type="button"
                   onClick={onOpenConvertDialog}
                   disabled={isConverting || startableCount === 0}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/[0.1] bg-white/[0.04] px-2.5 text-xs font-medium text-white/85 transition hover:bg-white/[0.1] disabled:cursor-not-allowed disabled:opacity-40"
+                  className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-white/[0.1] bg-white/[0.04] px-2 text-xs font-medium text-white/85 transition hover:bg-white/[0.1] disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   <RefreshCw className={cn('h-3.5 w-3.5 text-sky-300', isConverting && 'animate-spin')} />
                   <span>
@@ -373,13 +376,13 @@ export function TrackTable({
                   onClick={onOpenExportSetDialog}
                   disabled={jobs.length === 0 || isConverting}
                   title={tr('Экспортировать треки в папку или на USB для Pioneer / Denon', 'Export tracks to a folder or USB for Pioneer / Denon')}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-gradient-to-r from-sky-500 to-indigo-500 px-3 text-xs font-semibold text-white shadow-[0_0_14px_rgba(56,189,248,0.2)] transition hover:from-sky-400 hover:to-indigo-400 disabled:cursor-not-allowed disabled:opacity-40"
+                  className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-gradient-to-r from-sky-500 to-indigo-500 px-2.5 text-xs font-semibold text-white shadow-[0_0_14px_rgba(56,189,248,0.2)] transition hover:from-sky-400 hover:to-indigo-400 disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   <HardDriveDownload className="h-3.5 w-3.5" />
                   <span>{tr('Экспорт', 'Export')}</span>
                 </button>
 
-                <div className="mx-0.5 h-5 w-px bg-white/[0.08]" />
+                <div className="mx-0.5 h-5 w-px shrink-0 bg-white/[0.08]" />
 
                 <button
                   type="button"
@@ -389,7 +392,7 @@ export function TrackTable({
                     onRemoveSelected(selectedIds, shouldDeleteAll)
                   }}
                   title={checkedJobIds.length > 0 && checkedJobIds.length < jobs.length ? tr('Удалить выбранные треки', 'Remove selected tracks') : tr('Очистить список', 'Clear the list')}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-red-500/20 bg-red-500/[0.06] px-2.5 text-xs font-medium text-red-300/90 transition hover:border-red-500/40 hover:bg-red-500/15 hover:text-red-200"
+                  className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-red-500/20 bg-red-500/[0.06] px-2 text-xs font-medium text-red-300/90 transition hover:border-red-500/40 hover:bg-red-500/15 hover:text-red-200"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                   <span>
@@ -712,7 +715,25 @@ export function TrackTable({
                         className="border-b border-white/[0.05] px-1 py-1 align-middle"
                         title={waves[job.inputPath] ? tr('Волна из анализа трека (редактор сетки)', 'Waveform from track analysis (grid editor)') : tr('Анализ трека ещё не сохранён', 'Track analysis not saved yet')}
                       >
-                        <TrackMiniWave bins={waves[job.inputPath] ?? null} />
+                        <div className="flex items-center gap-1">
+                          <div className="min-w-0 flex-1">
+                            <TrackMiniWave bins={waves[job.inputPath] ?? null} />
+                          </div>
+                          {onOpenBeatGridEditor ? (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                onOpenBeatGridEditor(job.jobId)
+                              }}
+                              title={tr('Открыть редактор сетки', 'Open beatgrid editor')}
+                              aria-label={tr('Открыть редактор сетки', 'Open beatgrid editor')}
+                              className="grid h-6 w-6 shrink-0 place-items-center rounded-md border border-white/[0.08] bg-white/[0.03] text-white/45 transition hover:border-sky-400/40 hover:bg-sky-500/15 hover:text-sky-200"
+                            >
+                              <SlidersHorizontal className="h-3 w-3" />
+                            </button>
+                          ) : null}
+                        </div>
                       </td>
                       <td className="border-b border-white/[0.05] px-1 py-1 text-center align-middle">
                         <span className="inline-flex items-center justify-center">

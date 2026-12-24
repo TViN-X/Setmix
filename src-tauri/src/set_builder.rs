@@ -1098,7 +1098,11 @@ mod tests {
         lufs_integrated: -9.0,
         tempo_confidence: 0.9,
         key_confidence: Some(0.9),
+        timbre_vector: vec![0.0; 12],
+        intro_bars: Some(8.0),
+        outro_bars: Some(8.0),
       }),
+      z_timbre: None,
     }
   }
 
@@ -1142,6 +1146,8 @@ mod tests {
       lock_last: false,
       avoid_same_artist: true,
       variants: Some(1),
+      target_count: None,
+      target_minutes: None,
     };
     let res = build_set_internal(tracks, &opts);
     assert_eq!(res.variants[0].order_ids[1], "b1");

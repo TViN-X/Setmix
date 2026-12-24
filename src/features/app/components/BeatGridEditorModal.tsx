@@ -30,6 +30,7 @@ import {
   type CuePoint,
   type TrackAnalysis,
 } from '../../../lib/tauri-track-analysis'
+import { loadSavedBpmRange } from '../bpm-range'
 import type { Job } from '../types'
 import {
   computeWaveMedians,
@@ -111,7 +112,7 @@ function zoomLevelForDuration(totalMs: number, durationMs: number) {
 type BeatGridEditorModalProps = {
   job: Job | null
   open: boolean
-  onClose: () => void
+  onClose: (handoff?: { timeMs: number; playing: boolean }) => void
   volume: number
   onVolumeChange: (value: number) => void
   onToggleMute: () => void
@@ -120,6 +121,9 @@ type BeatGridEditorModalProps = {
    * посчитал) анализ трека, результат нужно отразить в таблице.
    */
   onAnalysisSynced?: (jobId: string, bpm: number) => void
+  initialTimeMs?: number
+  initialPlaying?: boolean
+  sharedAudioRef?: React.RefObject<HTMLAudioElement | null>
 }
 
 export function BeatGridEditorModal({
@@ -130,6 +134,9 @@ export function BeatGridEditorModal({
   onVolumeChange,
   onToggleMute,
   onAnalysisSynced,
+  initialTimeMs = 0,
+  initialPlaying = false,
+  sharedAudioRef,
 }: BeatGridEditorModalProps) {
   const { tr } = useI18n()
   const [analysis, setAnalysis] = useState<TrackAnalysis | null>(null)
@@ -138,6 +145,7 @@ export function BeatGridEditorModal({
   const [medians, setMedians] = useState<WaveMedians>([1, 1, 1])
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState<'loading' | 'analyzing' | null>(null)
+  const [reanalyzingDnb, setReanalyzingDnb] = useState(false)
   const [saving, setSaving] = useState(false)
   const [dirty, setDirty] = useState(false)
   const [savedFlash, setSavedFlash] = useState(false)
@@ -239,8 +247,16 @@ export function BeatGridEditorModal({
         if (cancelled) return
         if (!a) {
           setBusy('analyzing')
+          const savedRange = loadSavedBpmRange()
           const hint = Number((currentJob.analysisBpm ?? '').trim().replace(',', '.'))
-          a = await analyzeTrack(currentJob.inputPath, Number.isFinite(hint) && hint > 0 ? hint : null)
+          a = await analyzeTrack(
+            currentJob.inputPath,
+            Number.isFinite(hint) && hint > 0 ? hint : null,
+            false,
+            savedRange.min,
+            savedRange.max,
+            savedRange.profile ?? null,
+          )
           if (cancelled) return
         }
         initialFirstBeatRef.current = a.firstBeatMs
@@ -269,17 +285,59 @@ export function BeatGridEditorModal({
   // ---- аудио ----
   useEffect(() => {
     if (!open) return
+    const shared = sharedAudioRef?.current ?? null
+    if (shared) {
+      // Переиспользуем единый <audio> главного плеера — 100% бесшовное переключение без заиканий.
+      audioRef.current = shared
+      setPlayheadMs(Math.round((shared.currentTime || 0) * 1000))
+      setPlaying(!shared.paused)
+      const onEnded = () => setPlaying(false)
+      const onPlay = () => setPlaying(true)
+      const onPause = () => setPlaying(false)
+      shared.addEventListener('ended', onEnded)
+      shared.addEventListener('play', onPlay)
+      shared.addEventListener('pause', onPause)
+      return () => {
+        shared.removeEventListener('ended', onEnded)
+        shared.removeEventListener('play', onPlay)
+        shared.removeEventListener('pause', onPause)
+        audioRef.current = null
+      }
+    }
+
     const audio = new Audio(convertFileSrc(openInputPath ?? ''))
     audio.preload = 'auto'
+    audio.volume = clamp(volume, 0, 1)
     audioRef.current = audio
+    const startMs = Math.max(0, initialTimeMs)
+    let appliedInitial = false
+    const applyInitial = () => {
+      if (appliedInitial) return
+      appliedInitial = true
+      if (startMs > 0) {
+        const targetSec = startMs / 1000
+        audio.currentTime = Number.isFinite(audio.duration) && audio.duration > 0
+          ? Math.min(targetSec, Math.max(0, audio.duration - 0.1))
+          : targetSec
+        setPlayheadMs(startMs)
+      }
+      if (initialPlaying) {
+        audio.play().then(() => setPlaying(true)).catch(() => setPlaying(false))
+      }
+    }
     const onEnded = () => setPlaying(false)
+    const onLoadedMetadata = () => applyInitial()
     audio.addEventListener('ended', onEnded)
+    audio.addEventListener('loadedmetadata', onLoadedMetadata)
+    if (audio.readyState >= 1) applyInitial()
     return () => {
       audio.removeEventListener('ended', onEnded)
+      audio.removeEventListener('loadedmetadata', onLoadedMetadata)
       audio.pause()
       audioRef.current = null
     }
-  }, [open, openInputPath])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, openInputPath, sharedAudioRef])
 
   // ---- громкость: общий ползунок с плеером ----
   useEffect(() => {
@@ -515,7 +573,15 @@ export function BeatGridEditorModal({
   const requestClose = useCallback(() => {
     if (saving) return
     if (dirty && !window.confirm(tr('Есть несохранённые изменения сетки. Закрыть без сохранения?', 'There are unsaved grid changes. Close without saving?'))) return
-    onClose()
+    if (sharedAudioRef?.current) {
+      onClose()
+      return
+    }
+    const audio = audioRef.current
+    const handoff = audio && audio.currentTime > 0
+      ? { timeMs: Math.round(audio.currentTime * 1000), playing: !audio.paused }
+      : undefined
+    onClose(handoff)
   }, [dirty, saving, onClose, tr])
 
   // ---- клавиатура ----
@@ -1278,14 +1344,55 @@ export function BeatGridEditorModal({
                         Beat Grid
                       </h3>
                     </div>
-                    <button
-                      type="button"
-                      className="inline-flex items-center gap-1 text-[11px] text-white/45 transition hover:text-white/85"
-                      onClick={() => mutate((a) => ({ ...a, firstBeatMs: initialFirstBeatRef.current }))}
-                    >
-                      <RotateCcw className="h-3 w-3" />
-                      {tr('Сбросить 1-й бит', 'Reset 1st beat')}
-                    </button>
+                    <div className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        disabled={reanalyzingDnb || saving || !job}
+                        onClick={() => {
+                          if (!job || reanalyzingDnb) return
+                          setReanalyzingDnb(true)
+                          setError(null)
+                          void (async () => {
+                            try {
+                              const prevCues = analysis?.hotCues
+                              const prevMainCue = analysis?.mainCueMs ?? null
+                              const nextRaw = await analyzeTrack(job.inputPath, null, true, 155, 195, 'high_bpm')
+                              const merged: TrackAnalysis = {
+                                ...nextRaw,
+                                mainCueMs: prevMainCue,
+                                hotCues: prevCues?.some(Boolean) ? prevCues : nextRaw.hotCues,
+                              }
+                              initialFirstBeatRef.current = merged.firstBeatMs
+                              setAnalysis(merged)
+                              const waveBins = decodeWaveform(merged)
+                              setBins(waveBins)
+                              setMedians(computeWaveMedians(waveBins))
+                              setDirty(true)
+                              if (Number.isFinite(merged.bpm) && merged.bpm > 0) {
+                                onAnalysisSyncedRef.current?.(job.jobId, merged.bpm)
+                              }
+                            } catch (e) {
+                              setError(String(e))
+                            } finally {
+                              setReanalyzingDnb(false)
+                            }
+                          })()
+                        }}
+                        className="inline-flex items-center gap-1 rounded-md border border-emerald-400/30 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-200 transition hover:bg-emerald-500/20 disabled:opacity-40"
+                        title={tr('Переанализировать по шаблону DnB / High BPM (155–195 BPM)', 'Re-analyze with DnB / High BPM template (155–195 BPM)')}
+                      >
+                        {reanalyzingDnb ? <LoaderCircle className="h-3 w-3 animate-spin" /> : <AudioWaveform className="h-3 w-3" />}
+                        {tr('Переанализ DnB', 'Re-analyze DnB')}
+                      </button>
+                      <button
+                        type="button"
+                        className="inline-flex items-center gap-1 text-[11px] text-white/45 transition hover:text-white/85"
+                        onClick={() => mutate((a) => ({ ...a, firstBeatMs: initialFirstBeatRef.current }))}
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                        {tr('Сбросить 1-й бит', 'Reset 1st beat')}
+                      </button>
+                    </div>
                   </div>
 
                   {/* BPM */}

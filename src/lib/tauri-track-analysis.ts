@@ -48,6 +48,7 @@ export async function analyzeTrack(
   force?: boolean,
   bpmMin?: number | null,
   bpmMax?: number | null,
+  analysisProfile?: 'auto' | 'standard' | 'high_bpm' | null,
 ): Promise<TrackAnalysis> {
   return invoke<TrackAnalysis>('analyze_track', {
     path,
@@ -55,6 +56,7 @@ export async function analyzeTrack(
     force: force ?? false,
     bpmMin: bpmMin ?? null,
     bpmMax: bpmMax ?? null,
+    analysisProfile: analysisProfile ?? null,
   })
 }
 

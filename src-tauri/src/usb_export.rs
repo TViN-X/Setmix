@@ -746,6 +746,8 @@ fn export_to_staging(
           .and_then(|s| s.to_str())
           .unwrap_or("")
           .to_string(),
+        percent: Some(((index + 1) as f64 / total.max(1) as f64) * 100.0),
+        speed_mb_s: None,
       },
     );
     let temp_ext = if params.should_convert {
@@ -1236,6 +1238,8 @@ pub fn export_usb(app: AppHandle, params: UsbExportParams) -> Result<(), String>
             current: index + 1,
             total,
             name: input.file_name().and_then(|s| s.to_str()).unwrap_or("").to_string(),
+            percent: Some(((index + 1) as f64 / total.max(1) as f64) * 100.0),
+            speed_mb_s: None,
           },
         );
         let temp_ext = if norm_params.should_convert {
@@ -1535,6 +1539,7 @@ mod tests {
       ],
       waveform: base64::engine::general_purpose::STANDARD.encode(flat),
       bins_per_second: 150,
+      features: None,
     };
     let engine = engine_analysis(&analysis, 44100).expect("analysis");
     assert_eq!(engine.sample_count, 88_200);

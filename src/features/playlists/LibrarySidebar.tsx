@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ChevronDown,
   ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
   Copy,
   FileText,
   Folder,
@@ -38,9 +40,11 @@ function readSidebarWidth(): number {
 
 function readSidebarCollapsed(): boolean {
   try {
-    return window.localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === '1'
+    const raw = window.localStorage.getItem(SIDEBAR_COLLAPSED_KEY)
+    if (raw === null) return true
+    return raw === '1'
   } catch {
-    return false
+    return true
   }
 }
 
@@ -66,6 +70,7 @@ type LibrarySidebarProps = {
   osDragOverPlaylistId?: string | null
   isAnalyzing?: boolean
   onAnalyzeLibrary?: () => void
+  onClearLibrary?: () => Promise<void>
   onSelectDraft: () => void
   onSelectFolder: (folder: PlaylistFolder) => void
   onOpenPlaylist: (playlist: Playlist) => void
@@ -95,6 +100,7 @@ export function LibrarySidebar({
   osDragOverPlaylistId = null,
   isAnalyzing = false,
   onAnalyzeLibrary,
+  onClearLibrary,
   onSelectDraft,
   onSelectFolder,
   onOpenPlaylist,
@@ -126,6 +132,7 @@ export function LibrarySidebar({
   const [pendingDelete, setPendingDelete] = useState<
     | { kind: 'playlist'; playlist: Playlist }
     | { kind: 'folder'; folder: PlaylistFolder }
+    | { kind: 'clear-all' }
     | null
   >(null)
   const [deletingConfirmed, setDeletingConfirmed] = useState(false)
@@ -196,14 +203,16 @@ export function LibrarySidebar({
     try {
       if (pendingDelete.kind === 'playlist') {
         await onDeletePlaylist(pendingDelete.playlist)
-      } else {
+      } else if (pendingDelete.kind === 'folder') {
         await onDeleteFolder(pendingDelete.folder.id)
+      } else if (pendingDelete.kind === 'clear-all' && onClearLibrary) {
+        await onClearLibrary()
       }
       setPendingDelete(null)
     } finally {
       setDeletingConfirmed(false)
     }
-  }, [pendingDelete, deletingConfirmed, onDeletePlaylist, onDeleteFolder])
+  }, [pendingDelete, deletingConfirmed, onDeletePlaylist, onDeleteFolder, onClearLibrary])
 
   // Карты для быстрого рендера дерева
   const foldersByParent = useMemo(() => {
@@ -240,6 +249,22 @@ export function LibrarySidebar({
   const toggleFolder = useCallback((id: string) => {
     setExpandedFolders((prev) => ({ ...prev, [id]: !(prev[id] ?? true) }))
   }, [])
+
+  const isAllExpanded = useMemo(() => {
+    const allFoldersExpanded = folders.every((f) => expandedFolders[f.id] ?? true)
+    return rootExpanded && foldersExpanded && (folders.length === 0 || allFoldersExpanded)
+  }, [folders, expandedFolders, rootExpanded, foldersExpanded])
+
+  const toggleExpandAll = useCallback(() => {
+    const next = !isAllExpanded
+    setRootExpanded(next)
+    setFoldersExpanded(next)
+    const nextMap: Record<string, boolean> = {}
+    for (const f of folders) {
+      nextMap[f.id] = next
+    }
+    setExpandedFolders(nextMap)
+  }, [isAllExpanded, folders])
 
   const startCreateFolder = useCallback((parentId: string | null) => {
     setRootExpanded(true)
@@ -728,6 +753,15 @@ export function LibrarySidebar({
           </button>
           <button
             type="button"
+            onClick={toggleExpandAll}
+            className="grid h-6 w-6 place-items-center rounded-md text-white/55 transition hover:bg-white/10 hover:text-white"
+            title={isAllExpanded ? tr('Свернуть все', 'Collapse all') : tr('Развернуть все', 'Expand all')}
+            aria-label={isAllExpanded ? tr('Свернуть все', 'Collapse all') : tr('Развернуть все', 'Expand all')}
+          >
+            {isAllExpanded ? <ChevronsDownUp className="h-3.5 w-3.5" /> : <ChevronsUpDown className="h-3.5 w-3.5" />}
+          </button>
+          <button
+            type="button"
             onClick={() => setCollapsed(true)}
             className="grid h-6 w-6 place-items-center rounded-md text-white/55 transition hover:bg-white/10 hover:text-white"
             title={tr('Свернуть библиотеку', 'Collapse library')}
@@ -735,6 +769,18 @@ export function LibrarySidebar({
           >
             <PanelLeftClose className="h-3.5 w-3.5" />
           </button>
+          {onClearLibrary && (playlists.length > 0 || folders.length > 0) ? (
+            <button
+              type="button"
+              disabled={busy || isAnalyzing}
+              onClick={() => setPendingDelete({ kind: 'clear-all' })}
+              className="grid h-6 w-6 place-items-center rounded-md text-white/45 transition hover:bg-red-500/15 hover:text-red-300 disabled:opacity-40"
+              title={tr('Очистить библиотеку и базу', 'Clear library and database')}
+              aria-label={tr('Очистить библиотеку и базу', 'Clear library and database')}
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+            </button>
+          ) : null}
         </div>
       </div>
 
@@ -860,7 +906,7 @@ export function LibrarySidebar({
       </div>
 
       {/* Кнопка анализа всей библиотеки + подсказка про drag-and-drop */}
-      {onAnalyzeLibrary && playlists.length > 0 ? (
+      {onAnalyzeLibrary && (playlists.length > 0 || folders.length > 0) ? (
         <div className="shrink-0 border-t border-white/[0.06] px-2 py-2">
           <button
             type="button"
@@ -1029,7 +1075,11 @@ export function LibrarySidebar({
             onMouseDown={(e) => e.stopPropagation()}
           >
             <div className="text-base font-semibold text-white">
-              {pendingDelete.kind === 'playlist' ? tr('Удалить сет?', 'Delete the set?') : tr('Удалить папку?', 'Delete the folder?')}
+              {pendingDelete.kind === 'playlist'
+                ? tr('Удалить сет?', 'Delete the set?')
+                : pendingDelete.kind === 'folder'
+                  ? tr('Удалить папку?', 'Delete the folder?')
+                  : tr('Очистить всю библиотеку?', 'Clear the entire library?')}
             </div>
             <div className="mt-2 text-sm leading-relaxed text-white/65">
               {pendingDelete.kind === 'playlist' ? (
@@ -1037,9 +1087,13 @@ export function LibrarySidebar({
                   {tr('Сет', 'Set')} <span className="font-medium text-white">«{pendingDelete.playlist.name}»</span>{' '}
                   {tr(`(${pendingDelete.playlist.tracks.length} треков) будет удалён из библиотеки. Аудиофайлы на диске останутся на месте.`, `(${pendingDelete.playlist.tracks.length} tracks) will be removed from the library. Audio files on disk will stay in place.`)}
                 </>
-              ) : (
+              ) : pendingDelete.kind === 'folder' ? (
                 <>
                   {tr('Папка', 'Folder')} <span className="font-medium text-white">«{pendingDelete.folder.name}»</span> {tr('будет удалена. Вложенные сеты и подпапки переместятся уровнем выше.', 'will be deleted. Nested sets and subfolders will move up one level.')}
+                </>
+              ) : (
+                <>
+                  {tr('Все сеты, папки и база данных анализа треков будут полностью удалены. Аудиофайлы на диске останутся на месте.', 'All sets, folders, and the track analysis database will be permanently deleted. Audio files on disk will stay in place.')}
                 </>
               )}
             </div>

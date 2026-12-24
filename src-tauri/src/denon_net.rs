@@ -219,10 +219,16 @@ async fn connect_ssh(cfg: &DenonNetConfig) -> Result<Handle<SshHandler>, String>
   .map_err(|e| format!("Не удалось подключиться по SSH к {ip}:{port}: {e}"))?;
 
   let user = if cfg.username.trim().is_empty() { "root" } else { cfg.username.trim() };
-  let auth = handle
+  let mut auth = handle
     .authenticate_password(user, &cfg.password)
     .await
     .map_err(|e| format!("Ошибка авторизации SSH: {e}"))?;
+  if !auth && cfg.password.is_empty() {
+    auth = handle
+      .authenticate_none(user)
+      .await
+      .unwrap_or(false);
+  }
   if !auth {
     return Err("Неверный логин или пароль SSH на устройстве Denon.".into());
   }
@@ -385,18 +391,44 @@ pub async fn export_denon_network(
   let mut uploaded_files = 0usize;
   let mut reused_files = 0usize;
 
+  // Индексируем уже существующие аудиофайлы на диске Denon (по имени + размеру),
+  // чтобы не заливать повторно треки, которые уже лежат в других папках.
+  let mut existing_by_name_size: HashMap<(String, u64), PathBuf> = HashMap::new();
+  let scan_cmd = format!(
+    r#"find "{mount}" -maxdepth 6 -type f \( -iname "*.mp3" -o -iname "*.flac" -o -iname "*.wav" -o -iname "*.aiff" -o -iname "*.aif" -o -iname "*.m4a" -o -iname "*.aac" -o -iname "*.ogg" \) -exec stat -c "%s	%n" {{}} + 2>/dev/null"#
+  );
+  if let Ok(Ok(listing)) = tokio::time::timeout(Duration::from_secs(15), exec_ssh(&handle, &scan_cmd)).await {
+    let prefix = format!("{}/", mount.trim_end_matches('/'));
+    for line in listing.lines() {
+      let Some((sz_str, full_path)) = line.split_once('\t') else { continue };
+      let Ok(sz) = sz_str.trim().parse::<u64>() else { continue };
+      let rel_str = full_path.trim().strip_prefix(&prefix).unwrap_or(full_path.trim());
+      if rel_str.is_empty() { continue; }
+      let fname = Path::new(rel_str)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_lowercase());
+      if let Some(name) = fname {
+        existing_by_name_size.entry((name, sz)).or_insert_with(|| PathBuf::from(rel_str));
+      }
+    }
+  }
+
   for (idx, item) in unique_items.iter().enumerate() {
     let input = Path::new(&item.path);
     if !input.is_file() {
       let _ = fs::remove_dir_all(&temp_root);
       return Err(format!("Файл не найден на ПК: {}", item.path));
     }
+    let display_name = input.file_name().and_then(|s| s.to_str()).unwrap_or("").to_string();
     let _ = app.emit(
       "usb://export-progress",
       ExportSetProgressEvent {
         current: idx + 1,
         total,
-        name: input.file_name().and_then(|s| s.to_str()).unwrap_or("").to_string(),
+        name: display_name.clone(),
+        percent: Some((idx as f64 / total.max(1) as f64) * 100.0),
+        speed_mb_s: None,
       },
     );
 
@@ -414,21 +446,67 @@ pub async fn export_denon_network(
     let ext = input.extension().and_then(|s| s.to_str()).unwrap_or("mp3").to_ascii_lowercase();
     let base = crate::export::build_base_name(item, idx, input, &template_params);
     let filename = format!("{base}.{ext}");
-    let rel = PathBuf::from("Contents").join(&fa).join(&fl).join(&filename);
+    let orig_name_lower = input
+      .file_name()
+      .and_then(|s| s.to_str())
+      .map(|s| s.to_lowercase())
+      .unwrap_or_default();
+    let file_size = fs::metadata(input).map(|m| m.len()).unwrap_or(0);
+
+    let mut rel = PathBuf::from("Contents").join(&fa).join(&fl).join(&filename);
     let remote_dir = format!("{mount}/Contents/{fa}/{fl}");
     let remote_file = format!("{remote_dir}/{filename}");
 
-    // Если файл уже есть на устройстве — не заливаем повторно
-    if sftp.metadata(&remote_file).await.is_err() {
+    if let Some(existing_rel) = existing_by_name_size
+      .get(&(filename.to_lowercase(), file_size))
+      .or_else(|| existing_by_name_size.get(&(orig_name_lower, file_size)))
+    {
+      rel = existing_rel.clone();
+      reused_files += 1;
+      let _ = app.emit(
+        "usb://export-progress",
+        ExportSetProgressEvent {
+          current: idx + 1,
+          total,
+          name: display_name.clone(),
+          percent: Some(((idx + 1) as f64 / total.max(1) as f64) * 100.0),
+          speed_mb_s: None,
+        },
+      );
+    } else if sftp.metadata(&remote_file).await.is_err() {
       let _ = exec_ssh(&handle, &format!(r#"mkdir -p "{remote_dir}""#)).await?;
       let data = fs::read(input).map_err(|e| format!("Не удалось прочитать '{}': {e}", item.path))?;
       let mut rf = sftp
         .create(&remote_file)
         .await
         .map_err(|e| format!("Не удалось создать файл на Denon ({remote_file}): {e}"))?;
-      tokio::io::AsyncWriteExt::write_all(&mut rf, &data)
-        .await
-        .map_err(|e| format!("Ошибка загрузки файла на Denon: {e}"))?;
+      let chunk_size = 64 * 1024;
+      let total_bytes = data.len().max(1);
+      let mut sent = 0usize;
+      let started = Instant::now();
+      let mut last_emit = Instant::now();
+      for chunk in data.chunks(chunk_size) {
+        tokio::io::AsyncWriteExt::write_all(&mut rf, chunk)
+          .await
+          .map_err(|e| format!("Ошибка загрузки файла на Denon: {e}"))?;
+        sent += chunk.len();
+        if last_emit.elapsed() >= Duration::from_millis(200) || sent >= data.len() {
+          let elapsed_s = started.elapsed().as_secs_f64().max(0.001);
+          let speed_mb_s = (sent as f64 / (1024.0 * 1024.0)) / elapsed_s;
+          let overall_pct = ((idx as f64 + (sent as f64 / total_bytes as f64)) / total.max(1) as f64) * 100.0;
+          let _ = app.emit(
+            "usb://export-progress",
+            ExportSetProgressEvent {
+              current: idx + 1,
+              total,
+              name: display_name.clone(),
+              percent: Some(overall_pct.min(100.0)),
+              speed_mb_s: Some(speed_mb_s),
+            },
+          );
+          last_emit = Instant::now();
+        }
+      }
       uploaded_files += 1;
     } else {
       reused_files += 1;
@@ -489,7 +567,7 @@ pub async fn export_denon_network(
     .map_err(|e| format!("Не удалось обновить m.db: {e}"))?;
 
   if db_locked && params.allow_restart {
-    let _ = exec_ssh(&handle, "systemctl stop engine* 2>/dev/null || killall -TERM Engine 2>/dev/null || true; sleep 1").await;
+    let _ = exec_ssh(&handle, "systemctl stop engine.service 2>/dev/null || killall -TERM engine 2>/dev/null || true; sleep 1").await;
   }
 
   let merged_bytes = fs::read(&local_db).map_err(|e| format!("Не удалось прочитать обновлённую m.db: {e}"))?;
@@ -508,7 +586,7 @@ pub async fn export_denon_network(
   let mut restarted = false;
   if db_locked && params.allow_restart {
     restarted = true;
-    let _ = exec_ssh(&handle, "sync && (reboot || systemctl reboot) &").await;
+    let _ = exec_ssh(&handle, "sync && (systemctl start engine.service || systemctl restart engine.service || reboot) &").await;
   }
 
   Ok(DenonNetworkExportResult {
@@ -518,9 +596,137 @@ pub async fn export_denon_network(
     playlists_count: pl_indices.len(),
     restarted,
     message: if restarted {
-      "База успешно обновлена, устройство перезапускается для применения изменений.".into()
+      "База успешно обновлена, сервис Engine перезапускается для применения изменений.".into()
     } else {
       "Плейлисты успешно добавлены на устройство Denon.".into()
+    },
+  })
+}
+
+async fn open_sftp(handle: &Handle<SshHandler>) -> Result<SftpSession, String> {
+  let ch = handle
+    .channel_open_session()
+    .await
+    .map_err(|e| format!("Не удалось открыть SFTP-канал: {e}"))?;
+  ch.request_subsystem(true, "sftp")
+    .await
+    .map_err(|e| format!("SFTP недоступен на устройстве Denon: {e}"))?;
+  SftpSession::new(ch.into_stream())
+    .await
+    .map_err(|e| format!("Ошибка инициализации SFTP: {e}"))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DenonRemotePlaylist {
+  pub id: i64,
+  pub title: String,
+  pub track_count: i64,
+}
+
+#[tauri::command]
+pub async fn list_denon_playlists(
+  config: DenonNetConfig,
+  mount_path: String,
+) -> Result<Vec<DenonRemotePlaylist>, String> {
+  let mount = mount_path.trim().trim_end_matches('/').to_string();
+  let remote_db = format!("{mount}/Engine Library/Database2/m.db");
+  let handle = connect_ssh(&config).await?;
+  let sftp = open_sftp(&handle).await?;
+  let db_bytes = sftp
+    .read(&remote_db)
+    .await
+    .map_err(|e| format!("Не удалось прочитать m.db с устройства: {e}"))?;
+  let tmp = std::env::temp_dir().join(format!("setmix-denon-list-{}.db", std::process::id()));
+  fs::write(&tmp, &db_bytes).map_err(|e| format!("Не удалось сохранить временную m.db: {e}"))?;
+  let rows = enginedb::list_engine_playlists(&tmp)
+    .map_err(|e| format!("Не удалось прочитать список плейлистов: {e}"));
+  let _ = fs::remove_file(&tmp);
+  Ok(
+    rows?
+      .into_iter()
+      .map(|(id, title, track_count)| DenonRemotePlaylist { id, title, track_count })
+      .collect(),
+  )
+}
+
+#[tauri::command]
+pub async fn delete_denon_playlist(
+  app: AppHandle,
+  config: DenonNetConfig,
+  mount_path: String,
+  playlist_id: i64,
+  allow_restart: bool,
+) -> Result<DenonNetworkExportResult, String> {
+  let mount = mount_path.trim().trim_end_matches('/').to_string();
+  let remote_db = format!("{mount}/Engine Library/Database2/m.db");
+  let handle = connect_ssh(&config).await?;
+  let db_locked = exec_ssh(&handle, &format!(r#"fuser "{db}" 2>/dev/null || lsof "{db}" 2>/dev/null"#, db = remote_db))
+    .await
+    .map(|s| !s.trim().is_empty())
+    .unwrap_or(false);
+
+  if db_locked && !allow_restart {
+    return Ok(DenonNetworkExportResult {
+      status: "needs_restart".into(),
+      uploaded_files: 0,
+      reused_files: 0,
+      playlists_count: 0,
+      restarted: false,
+      message: "База m.db сейчас открыта Engine OS. Удалить плейлист и перезапустить сервис Engine?".into(),
+    });
+  }
+
+  let sftp = open_sftp(&handle).await?;
+  let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+  let _ = exec_ssh(&handle, &format!(r#"cp -f "{db}" "{db}.bak""#, db = remote_db)).await?;
+  let db_bytes = sftp
+    .read(&remote_db)
+    .await
+    .map_err(|e| format!("Не удалось скачать m.db с устройства: {e}"))?;
+  let tmp = std::env::temp_dir().join(format!("setmix-denon-del-{now}.db"));
+  fs::write(&tmp, &db_bytes).map_err(|e| format!("Не удалось сохранить временную m.db: {e}"))?;
+  if let Ok(base) = app.path().app_data_dir() {
+    let bdir = base.join("denon_backups");
+    let _ = fs::create_dir_all(&bdir);
+    let _ = fs::write(bdir.join(format!("m-{now}.db.bak")), &db_bytes);
+  }
+  enginedb::delete_engine_playlist(&tmp, playlist_id)
+    .map_err(|e| format!("Не удалось удалить плейлист из m.db: {e}"))?;
+
+  if db_locked && allow_restart {
+    let _ = exec_ssh(&handle, "systemctl stop engine.service 2>/dev/null || killall -TERM engine 2>/dev/null || true; sleep 1").await;
+  }
+
+  let merged_bytes = fs::read(&tmp).map_err(|e| format!("Не удалось прочитать обновлённую m.db: {e}"))?;
+  let _ = fs::remove_file(&tmp);
+  let remote_tmp = format!("{remote_db}.tmp");
+  let mut wf = sftp
+    .create(&remote_tmp)
+    .await
+    .map_err(|e| format!("Не удалось записать временную m.db на Denon: {e}"))?;
+  tokio::io::AsyncWriteExt::write_all(&mut wf, &merged_bytes)
+    .await
+    .map_err(|e| format!("Ошибка загрузки m.db на Denon: {e}"))?;
+  drop(wf);
+  let _ = exec_ssh(&handle, &format!(r#"mv -f "{tmp}" "{db}" && sync"#, tmp = remote_tmp, db = remote_db)).await?;
+
+  let mut restarted = false;
+  if db_locked && allow_restart {
+    restarted = true;
+    let _ = exec_ssh(&handle, "sync && (systemctl start engine.service || systemctl restart engine.service || reboot) &").await;
+  }
+
+  Ok(DenonNetworkExportResult {
+    status: "done".into(),
+    uploaded_files: 0,
+    reused_files: 0,
+    playlists_count: 0,
+    restarted,
+    message: if restarted {
+      "Плейлист удалён, сервис Engine перезапускается.".into()
+    } else {
+      "Плейлист удалён с устройства Denon.".into()
     },
   })
 }

@@ -4373,7 +4373,7 @@ dependencies = [
 
 [[package]]
 name = "setmix"
-version = "2.2.0"
+version = "2.3.5"
 dependencies = [
  "async-trait",
  "base64 0.22.1",

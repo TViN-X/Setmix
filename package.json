@@ -1,7 +1,7 @@
 {
   "name": "setmix",
   "private": true,
-  "version": "2.3.0",
+  "version": "2.3.5",
   "type": "module",
   "scripts": {
     "dev": "vite",

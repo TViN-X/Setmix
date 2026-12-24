@@ -836,3 +836,39 @@ fn merge_m_db_local(
     close_db(conn)?;
     Ok(summary)
 }
+
+/// Lists all playlists in an existing `m.db` as `(id, title, track_count)`.
+pub fn list_engine_playlists(m_db: &Path) -> EngineResult<Vec<(i64, String, i64)>> {
+    let conn = open_existing(m_db).ok_or_else(|| {
+        EngineError::Io(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("Database not found or unreadable: {}", m_db.display()),
+        ))
+    })?;
+    let mut stmt = conn.prepare(
+        "SELECT p.id, COALESCE(p.title, ''), COUNT(e.id)
+         FROM Playlist p
+         LEFT JOIN PlaylistEntity e ON e.listId = p.id
+         GROUP BY p.id
+         ORDER BY p.title COLLATE NOCASE",
+    )?;
+    let rows = stmt
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+        .filter_map(Result::ok)
+        .collect::<Vec<_>>();
+    drop(stmt);
+    close_db(conn)?;
+    Ok(rows)
+}
+
+/// Deletes a playlist and its `PlaylistEntity` entries from an existing `m.db`.
+/// Tracks themselves are left intact so other playlists and the collection remain valid.
+pub fn delete_engine_playlist(m_db: &Path, playlist_id: i64) -> EngineResult<()> {
+    let mut conn = Connection::open(m_db)?;
+    let tx = conn.transaction()?;
+    tx.execute("DELETE FROM PlaylistEntity WHERE listId = ?1", params![playlist_id])?;
+    tx.execute("DELETE FROM Playlist WHERE id = ?1", params![playlist_id])?;
+    tx.commit()?;
+    close_db(conn)?;
+    Ok(())
+}

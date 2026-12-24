@@ -147,9 +147,6 @@ export function useTagEditor(params: {
     setTagEditorError(null)
 
     try {
-      // Если этот файл сейчас играет — останавливаем плеер, чтобы избежать блокировки файла на Windows.
-      if (playingJobId === job.jobId) stopPlayback()
-
       await setFileTags(job.inputPath, {
         title: tagForm.title.trim(),
         artist: tagForm.artist.trim(),
@@ -174,8 +171,8 @@ export function useTagEditor(params: {
             title: updated.title ?? null,
             rating: updated.rating ?? null,
             genre: updated.genre ?? null,
-            analysisBpm: updated.bpm ?? null,
-            analysisCamelotKey: updated.initialKey ?? null,
+            analysisBpm: updated.bpm ?? j.analysisBpm ?? null,
+            analysisCamelotKey: updated.initialKey ?? j.analysisCamelotKey ?? null,
           }
         }),
       )

@@ -244,6 +244,32 @@ pub fn delete_playlist(app: AppHandle, id: String) -> Result<bool, String> {
   delete_in_dir(&dir, &id)
 }
 
+/// Полностью очищает библиотеку: удаляет все сеты, папки и кэш анализа треков.
+#[tauri::command]
+pub fn clear_library(app: AppHandle) -> Result<(), String> {
+  let _guard = STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+  let dir = playlists_dir(&app)?;
+  if let Ok(entries) = fs::read_dir(&dir) {
+    for entry in entries.flatten() {
+      let path = entry.path();
+      if path.is_file() {
+        let _ = fs::remove_file(&path);
+      }
+    }
+  }
+  if let Ok(analysis_dir) = crate::analysis::analysis_dir(&app) {
+    if let Ok(entries) = fs::read_dir(&analysis_dir) {
+      for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_file() {
+          let _ = fs::remove_file(&path);
+        }
+      }
+    }
+  }
+  Ok(())
+}
+
 /// Разрешает WebView читать файлы загруженного сета через asset-протокол
 /// (нужно плееру и анализу после загрузки сохранённого сета, т.к. область
 /// доступа живёт в памяти и сбрасывается при перезапуске приложения).

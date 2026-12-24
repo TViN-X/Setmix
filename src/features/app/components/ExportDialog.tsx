@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
-import { HardDrive, LoaderCircle, Radio, RefreshCw, Wifi } from 'lucide-react'
+import { HardDrive, LoaderCircle, Radio, RefreshCw, Trash2, Wifi } from 'lucide-react'
 import { Button } from '../../../components/ui/button'
 import { AppProgress } from '../../../components/ui/progress'
 import { AppSelect } from '../../../components/ui/select'
@@ -24,7 +24,13 @@ type ExportItem = {
   musicalKey: string | null
   rating: string | null
 }
-type Progress = { current: number; total: number; name: string }
+type Progress = { current: number; total: number; name: string; percent?: number; speedMbS?: number }
+
+type DenonRemotePlaylist = {
+  id: number
+  title: string
+  trackCount: number
+}
 
 type UsbDestinationInfo = {
   existsPioneer: boolean
@@ -152,6 +158,64 @@ export function ExportDialog({
   const [drives, setDrives] = useState<DenonDrive[]>([])
   const [selectedMount, setSelectedMount] = useState<string>('')
   const [restartPrompt, setRestartPrompt] = useState<string | null>(null)
+  const [restartingDevice, setRestartingDevice] = useState(false)
+  const [remotePlaylists, setRemotePlaylists] = useState<DenonRemotePlaylist[]>([])
+  const [loadingRemotePlaylists, setLoadingRemotePlaylists] = useState(false)
+  const [deletingRemoteId, setDeletingRemoteId] = useState<number | null>(null)
+  const [pendingRemoteDelete, setPendingRemoteDelete] = useState<DenonRemotePlaylist | null>(null)
+
+  async function refreshRemotePlaylists(mount = selectedMount, cfg = netConfig) {
+    if (!mount || !cfg.ip.trim()) return
+    setLoadingRemotePlaylists(true)
+    try {
+      const list = await invoke<DenonRemotePlaylist[]>('list_denon_playlists', {
+        config: cfg,
+        mountPath: mount,
+      })
+      setRemotePlaylists(list)
+    } catch (e) {
+      setError(String(e))
+    } finally {
+      setLoadingRemotePlaylists(false)
+    }
+  }
+
+  async function handleDeleteRemotePlaylist(pl: DenonRemotePlaylist, allowRestart: boolean) {
+    if (!selectedMount) return
+    setDeletingRemoteId(pl.id)
+    setError(null)
+    if (allowRestart) {
+      setPendingRemoteDelete(null)
+      setRunning(true)
+      setRestartingDevice(true)
+    }
+    try {
+      const res = await invoke<DenonNetworkExportResult>('delete_denon_playlist', {
+        config: netConfig,
+        mountPath: selectedMount,
+        playlistId: pl.id,
+        allowRestart,
+      })
+      if (allowRestart) {
+        setRunning(false)
+        setRestartingDevice(false)
+      }
+      if (res.status === 'needs_restart') {
+        setPendingRemoteDelete(pl)
+      } else {
+        setDoneMessage(res.message)
+        setRemotePlaylists((cur) => cur.filter((x) => x.id !== pl.id))
+      }
+    } catch (e) {
+      if (allowRestart) {
+        setRunning(false)
+        setRestartingDevice(false)
+      }
+      setError(String(e))
+    } finally {
+      setDeletingRemoteId(null)
+    }
+  }
 
   const isUsb = mode === 'pioneer' || mode === 'denon'
   const isPioneer = mode === 'pioneer'
@@ -338,6 +402,7 @@ export function ExportDialog({
 
     runningRef.current = true
     setRunning(true)
+    setRestartingDevice(allowRestart)
     try {
       const res = await invoke<DenonNetworkExportResult>('export_denon_network', {
         params: {
@@ -355,6 +420,7 @@ export function ExportDialog({
       })
       runningRef.current = false
       setRunning(false)
+      setRestartingDevice(false)
       setProgress(null)
       if (res.status === 'needs_restart') {
         setRestartPrompt(res.message)
@@ -364,6 +430,7 @@ export function ExportDialog({
     } catch (e) {
       runningRef.current = false
       setRunning(false)
+      setRestartingDevice(false)
       setProgress(null)
       setError(String(e))
     }
@@ -548,13 +615,41 @@ export function ExportDialog({
         ) : null}
 
         {running ? (
-          <div className="mt-4">
-            <div className="text-xs text-white/70">
-              {progress ? tr(`Подготовка / отправка: ${progress.current}/${progress.total}`, `Preparing / uploading: ${progress.current}/${progress.total}`) : tr('Подключение…', 'Connecting…')}
+          restartingDevice ? (
+            <div className="mt-4 rounded-xl border border-amber-400/35 bg-amber-500/10 p-4 text-xs text-amber-100">
+              <div className="flex items-center gap-2 font-semibold">
+                <LoaderCircle className="h-4 w-4 animate-spin text-amber-300" />
+                {tr('Обновление базы и перезапуск устройства Denon…', 'Updating database and restarting Denon device…')}
+              </div>
+              <div className="mt-1.5 text-amber-100/75">
+                {tr('Пожалуйста, не выключайте питание. Устройство перезагрузится и применит изменения.', 'Please do not turn off the power. The device will reboot and apply changes.')}
+              </div>
             </div>
-            <div className="mt-2"><AppProgress value={progress ? Math.round((100 * progress.current) / Math.max(1, progress.total)) : 0} /></div>
-            <div className="mt-2 break-all text-xs text-white/45">{progress?.name}</div>
-          </div>
+          ) : (
+            <div className="mt-4">
+              <div className="flex items-center justify-between gap-2 text-xs text-white/70">
+                <span>
+                  {progress
+                    ? tr(`Подготовка / отправка: ${progress.current}/${progress.total}`, `Preparing / uploading: ${progress.current}/${progress.total}`)
+                    : tr('Подключение…', 'Connecting…')}
+                </span>
+                {progress ? (
+                  <span className="flex items-center gap-2 font-mono text-[11px] tabular-nums text-sky-300">
+                    {progress.speedMbS != null && progress.speedMbS > 0 ? (
+                      <span className="text-white/55">{progress.speedMbS.toFixed(1)} {tr('МБ/с', 'MB/s')}</span>
+                    ) : null}
+                    <span>{Math.round(progress.percent ?? (100 * progress.current) / Math.max(1, progress.total))}%</span>
+                  </span>
+                ) : null}
+              </div>
+              <div className="mt-2">
+                <AppProgress
+                  value={progress ? Math.round(progress.percent ?? (100 * progress.current) / Math.max(1, progress.total)) : 0}
+                />
+              </div>
+              <div className="mt-2 break-all text-xs text-white/45">{progress?.name}</div>
+            </div>
+          )
         ) : isDenonNet ? (
           <div className="mt-3 space-y-3">
             <div className="rounded-xl border border-emerald-400/20 bg-emerald-500/[0.05] p-3 text-[11px] text-emerald-100/80">
@@ -633,7 +728,10 @@ export function ExportDialog({
                       <button
                         key={d.mountPath}
                         type="button"
-                        onClick={() => setSelectedMount(d.mountPath)}
+                        onClick={() => {
+                          setSelectedMount(d.mountPath)
+                          void refreshRemotePlaylists(d.mountPath, netConfig)
+                        }}
                         className={`flex items-center justify-between rounded-lg border px-2.5 py-1.5 text-left text-xs transition ${selectedMount === d.mountPath ? 'border-sky-400/50 bg-sky-500/15 text-white' : 'border-white/10 bg-black/30 text-white/75 hover:bg-white/[0.05]'}`}
                       >
                         <span className="flex items-center gap-2 font-mono">
@@ -647,6 +745,72 @@ export function ExportDialog({
                       </button>
                     ))}
                   </div>
+                  {selectedMount ? (
+                    <div className="mt-3 rounded-lg border border-white/[0.08] bg-black/30 p-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-medium text-white/70">
+                          {tr('Плейлисты на Denon', 'Playlists on Denon')} ({remotePlaylists.length})
+                        </span>
+                        <button
+                          type="button"
+                          disabled={loadingRemotePlaylists}
+                          onClick={() => void refreshRemotePlaylists()}
+                          className="inline-flex h-6 items-center gap-1 rounded border border-white/10 bg-white/[0.04] px-2 text-[10px] text-white/70 transition hover:bg-white/10 hover:text-white disabled:opacity-50"
+                        >
+                          <RefreshCw className={`h-3 w-3 ${loadingRemotePlaylists ? 'animate-spin' : ''}`} />
+                          <span>{tr('Обновить', 'Refresh')}</span>
+                        </button>
+                      </div>
+                      {pendingRemoteDelete ? (
+                        <div className="mt-2 rounded-lg border border-amber-400/35 bg-amber-500/10 p-2 text-[11px] text-amber-100">
+                          <div>
+                            {tr(
+                              `Удалить «${pendingRemoteDelete.title}» и перезапустить сервис Engine?`,
+                              `Delete "${pendingRemoteDelete.title}" and restart Engine service?`,
+                            )}
+                          </div>
+                          <div className="mt-2 flex justify-end gap-1.5">
+                            <Button variant="secondary" size="sm" className="h-6 px-2 text-[10px]" onClick={() => setPendingRemoteDelete(null)}>
+                              {tr('Отмена', 'Cancel')}
+                            </Button>
+                            <Button
+                              size="sm"
+                              className="h-6 bg-amber-500 px-2 text-[10px] text-black hover:bg-amber-400"
+                              onClick={() => void handleDeleteRemotePlaylist(pendingRemoteDelete, true)}
+                            >
+                              {tr('Удалить', 'Delete')}
+                            </Button>
+                          </div>
+                        </div>
+                      ) : null}
+                      {remotePlaylists.length > 0 ? (
+                        <div className="mt-2 max-h-32 space-y-1 overflow-y-auto pr-1">
+                          {remotePlaylists.map((rp) => (
+                            <div
+                              key={rp.id}
+                              className="flex items-center justify-between gap-2 rounded bg-white/[0.03] px-2 py-1 text-[11px] text-white/80"
+                            >
+                              <span className="min-w-0 flex-1 truncate">{rp.title}</span>
+                              <span className="shrink-0 font-mono text-[10px] text-white/40">{rp.trackCount}</span>
+                              <button
+                                type="button"
+                                disabled={deletingRemoteId === rp.id}
+                                onClick={() => void handleDeleteRemotePlaylist(rp, false)}
+                                className="grid h-5 w-5 shrink-0 place-items-center rounded text-white/45 transition hover:bg-red-500/20 hover:text-red-300 disabled:opacity-40"
+                                title={tr('Удалить плейлист с Denon', 'Delete playlist from Denon')}
+                              >
+                                <Trash2 className="h-3 w-3" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      ) : !loadingRemotePlaylists ? (
+                        <div className="mt-2 text-[10px] text-white/35">
+                          {tr('Нажмите «Обновить», чтобы загрузить список плейлистов с устройства.', 'Click Refresh to load playlists from the device.')}
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
                 </div>
               ) : null}
             </div>
