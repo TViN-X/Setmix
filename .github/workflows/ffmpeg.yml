@@ -62,7 +62,7 @@ jobs:
       - name: Install macOS deps
         if: matrix.os == 'macos-15'
         run: |
-          brew install nasm pkg-config lame opus libvorbis libogg
+          brew install nasm pkg-config lame mpg123 opus libvorbis libogg
 
       - name: Build Windows audio-only FFmpeg
         if: matrix.os == 'windows-latest'
@@ -208,11 +208,11 @@ jobs:
           # Hide Homebrew dylibs during configure/link via a temp lib dir containing only .a files
           STATIC_LIB_DIR="$PWD/_static_libs"
           mkdir -p "$STATIC_LIB_DIR"
-          for pkg in lame opus libvorbis libogg; do
+          for pkg in lame mpg123 opus libvorbis libogg; do
             PREFIX="$(brew --prefix "$pkg")"
             cp "$PREFIX"/lib/*.a "$STATIC_LIB_DIR/" 2>/dev/null || true
           done
-          INC_FLAGS="-I$(brew --prefix lame)/include -I$(brew --prefix opus)/include -I$(brew --prefix libvorbis)/include -I$(brew --prefix libogg)/include"
+          INC_FLAGS="-I$(brew --prefix lame)/include -I$(brew --prefix mpg123)/include -I$(brew --prefix opus)/include -I$(brew --prefix libvorbis)/include -I$(brew --prefix libogg)/include"
 
           ./configure \
             --prefix="$PWD/_out" \
@@ -235,7 +235,7 @@ jobs:
             --enable-libvorbis \
             --extra-cflags="$INC_FLAGS" \
             --extra-ldflags="-L$STATIC_LIB_DIR" \
-            --extra-libs="-lvorbisenc -lvorbis -logg -lm" \
+            --extra-libs="-lmpg123 -lvorbisenc -lvorbis -logg -lm" \
             --enable-protocol=file,pipe,crypto,data \
             --enable-demuxer=mp3,mov,flac,wav,aiff,ogg,asf,aac,matroska,image2,jpeg_pipe,png_pipe,webp_pipe,bmp_pipe,ape,wv,ac3,eac3 \
             --enable-muxer=mp3,ipod,mp4,flac,wav,aiff,ogg,opus,image2,pcm_f32le,pcm_s16le,pcm_s24le,null,md5 \
