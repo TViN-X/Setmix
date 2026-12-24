@@ -43,6 +43,7 @@ jobs:
             mingw-w64-ucrt-x86_64-pkg-config
             mingw-w64-ucrt-x86_64-zlib
             mingw-w64-ucrt-x86_64-lame
+            mingw-w64-ucrt-x86_64-mpg123
             mingw-w64-ucrt-x86_64-opus
             mingw-w64-ucrt-x86_64-libvorbis
             mingw-w64-ucrt-x86_64-libogg
@@ -96,7 +97,7 @@ jobs:
             --pkg-config-flags="--static" \
             --extra-cflags="-I/ucrt64/include" \
             --extra-ldflags="-static -static-libgcc -static-libstdc++ -L/ucrt64/lib" \
-            --extra-libs="-lm -lwinpthread" \
+            --extra-libs="-lmpg123 -lshlwapi -lm -lwinpthread" \
             --enable-protocol=file,pipe,crypto,data \
             --enable-demuxer=mp3,mov,flac,wav,aiff,ogg,asf,aac,matroska,image2,jpeg_pipe,png_pipe,webp_pipe,bmp_pipe,ape,wv,ac3,eac3 \
             --enable-muxer=mp3,ipod,mp4,flac,wav,aiff,ogg,opus,image2,pcm_f32le,pcm_s16le,pcm_s24le,null,md5 \
