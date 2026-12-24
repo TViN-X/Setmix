@@ -174,12 +174,36 @@ pub struct UsbMediaInfo {
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
+pub struct ExportPlaylistBatch {
+  pub name: String,
+  pub items: Vec<ExportSetItem>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct UsbDestinationInfo {
+  pub exists_pioneer: bool,
+  pub exists_denon: bool,
+  pub is_empty: bool,
+  pub denon_schema: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
 pub struct UsbExportParams {
   pub dest_dir: String,
   /// `pioneer` (rekordbox export.pdb) или `denon` (Engine DJ Database2).
   pub target: String,
+  #[serde(default)]
   pub playlist_name: String,
+  #[serde(default)]
   pub items: Vec<ExportSetItem>,
+  /// Несколько плейлистов для пакетного экспорта (с дедупликацией общих треков).
+  #[serde(default)]
+  pub playlists: Vec<ExportPlaylistBatch>,
+  /// `fresh` (чистая флешка) или `merge` (дополнить существующую библиотеку с бэкапом).
+  #[serde(default)]
+  pub mode: Option<String>,
   pub rename_by_template: bool,
   pub include_bpm: bool,
   pub include_key: bool,

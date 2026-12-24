@@ -2,6 +2,7 @@
 
 pub mod fixed;
 pub mod page;
+pub mod reader;
 pub mod rows;
 pub mod string;
 pub mod writer;

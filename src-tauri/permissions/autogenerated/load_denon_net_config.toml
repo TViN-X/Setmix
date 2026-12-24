@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-load-denon-net-config"
+description = "Enables the load_denon_net_config command without any pre-configured scope."
+commands.allow = ["load_denon_net_config"]
+
+[[permission]]
+identifier = "deny-load-denon-net-config"
+description = "Denies the load_denon_net_config command without any pre-configured scope."
+commands.deny = ["load_denon_net_config"]

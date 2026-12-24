@@ -8,7 +8,10 @@
 use crate::convert::{output_ext, quality_args};
 use crate::export::build_base_name;
 use crate::ffmpeg::{acquire_conversion_permit, apply_no_window, resolve_binary};
-use crate::models::{ExportSetItem, ExportSetParams, ExportSetProgressEvent, UsbExportParams};
+use crate::models::{
+  ExportPlaylistBatch, ExportSetItem, ExportSetParams, ExportSetProgressEvent, UsbDestinationInfo,
+  UsbExportParams,
+};
 use crate::probe::{key_to_camelot, parse_bpm_value, probe_usb_media};
 use crate::tasks::{wait_for_child, TaskCancel, TaskRegistration, TaskRegistry};
 use pioneer_pdb::pdb::writer::{self, Export, ExportPlaylist};
@@ -851,11 +854,327 @@ fn commit_staging(staging: &Path, dest: &Path, target: UsbTarget) -> Result<(), 
   Ok(())
 }
 
+/// Проверяет, есть ли на выбранной флешке/папке существующие базы Pioneer / Denon.
+#[tauri::command]
+pub fn inspect_usb_destination(dest_dir: String) -> Result<UsbDestinationInfo, String> {
+  let dest = PathBuf::from(&dest_dir);
+  if !dest.is_dir() {
+    return Err("Указанный путь не является папкой.".into());
+  }
+  let pdb = dest.join("PIONEER").join("rekordbox").join("export.pdb");
+  let mdb = dest.join("Engine Library").join("Database2").join("m.db");
+  let exists_pioneer = pdb.is_file();
+  let exists_denon = mdb.is_file();
+  let denon_schema = if exists_denon {
+    enginedb::read_schema_version(&mdb).map(|(maj, min, pat)| format!("{maj}.{min}.{pat}"))
+  } else {
+    None
+  };
+  let is_empty = ensure_empty_destination(&dest).is_ok();
+  Ok(UsbDestinationInfo {
+    exists_pioneer,
+    exists_denon,
+    is_empty,
+    denon_schema,
+  })
+}
+
+/// Нормализует входные плейлисты (совместимость со старым одиночным `items`/`playlist_name`).
+fn effective_batches(params: &UsbExportParams) -> Vec<ExportPlaylistBatch> {
+  if !params.playlists.is_empty() {
+    return params
+      .playlists
+      .iter()
+      .filter(|b| !b.items.is_empty())
+      .cloned()
+      .collect();
+  }
+  if !params.items.is_empty() {
+    return vec![ExportPlaylistBatch {
+      name: normalize_playlist_name(&params.playlist_name),
+      items: params.items.clone(),
+    }];
+  }
+  Vec::new()
+}
+
+/// Собирает уникальные треки из всех плейлистов и строит карту плейлист → индексы треков.
+fn deduplicate_batches(batches: &[ExportPlaylistBatch]) -> (Vec<ExportSetItem>, Vec<(String, Vec<usize>)>) {
+  let mut unique_items: Vec<ExportSetItem> = Vec::new();
+  let mut by_path: HashMap<String, usize> = HashMap::new();
+  let mut playlist_indices: Vec<(String, Vec<usize>)> = Vec::with_capacity(batches.len());
+
+  for b in batches {
+    let mut idxs = Vec::with_capacity(b.items.len());
+    for item in &b.items {
+      let key = item.path.replace('\\', "/").to_lowercase();
+      let idx = if let Some(&existing) = by_path.get(&key) {
+        existing
+      } else {
+        let next = unique_items.len();
+        by_path.insert(key, next);
+        unique_items.push(item.clone());
+        next
+      };
+      idxs.push(idx);
+    }
+    playlist_indices.push((normalize_playlist_name(&b.name), idxs));
+  }
+  (unique_items, playlist_indices)
+}
+
+/// Публичный helper для `denon_net.rs`: строит `EngineTrack` с разметкой редактора.
+pub(crate) fn build_engine_track_from_media(
+  app: &AppHandle,
+  item: &ExportSetItem,
+  input: &Path,
+  final_path: &Path,
+  relative_content_path: &Path,
+  media: crate::models::UsbMediaInfo,
+  id: i64,
+  date_added: i64,
+) -> enginedb::EngineTrack {
+  let mut track = track_from_media(item, input, final_path, relative_content_path, media);
+  let saved = crate::analysis::analysis_dir(app)
+    .ok()
+    .and_then(|dir| crate::analysis::load_analysis_lenient(&dir, &item.path));
+  if let Some(analysis) = saved {
+    if let Some(engine) = engine_analysis(&analysis, track.sample_rate) {
+      track.bpm = Some(analysis.bpm);
+      track.engine_analysis = Some(engine);
+    }
+  }
+  let (sample_rate, sample_count, grid, overview, hot_cues, main_cue) = match track.engine_analysis {
+    Some(a) => (Some(track.sample_rate), Some(a.sample_count), a.grid, Some(a.overview), a.hot_cues, a.main_cue),
+    None => (None, None, Vec::new(), None, vec![None; enginedb::HOT_CUE_SLOTS], None),
+  };
+  let engine_path = format!("../{}", track.content_path.trim_start_matches('/'));
+  enginedb::EngineTrack {
+    id,
+    path: engine_path,
+    filename: track.filename,
+    title: Some(track.title),
+    artist: optional_text(&track.artist),
+    album: optional_text(&track.album),
+    genre: optional_text(&track.genre),
+    comment: None,
+    label: None,
+    composer: None,
+    remixer: None,
+    year: None,
+    length_seconds: Some(track.duration_seconds.round().clamp(0.0, i64::MAX as f64) as i64),
+    bpm: track.bpm,
+    key: track.camelot.as_deref().and_then(|k| {
+      let s = k.trim().to_ascii_uppercase();
+      let minor = s.ends_with('A');
+      let num: u8 = s[..s.len().saturating_sub(1)].parse().ok()?;
+      enginedb::engine_key_from_camelot(num, minor)
+    }),
+    rating: i64::from(track.rating_stars.min(5)) * 20,
+    bitrate_kbps: track.bitrate_bps.map(|b| (b / 1000) as i64),
+    file_bytes: Some(track.file_bytes as i64),
+    file_type: Some(track.ext),
+    date_added: Some(date_added),
+    album_art_id: None,
+    played: None,
+    sample_rate: sample_rate.map(f64::from),
+    sample_count,
+    grid,
+    overview,
+    hot_cues,
+    main_cue,
+  }
+}
+
+fn merge_pioneer_library(
+  dest: &Path,
+  tracks: &[UsbTrack],
+  playlists: &[(String, Vec<usize>)],
+  now_secs: u64,
+) -> Result<(), String> {
+  let pdb_path = dest.join("PIONEER").join("rekordbox").join("export.pdb");
+  if !pdb_path.is_file() {
+    return Err("На выбранной флешке не найден PIONEER/rekordbox/export.pdb. Выберите режим «Создать с нуля».".into());
+  }
+  let bak_path = pdb_path.with_extension("pdb.bak");
+  fs::copy(&pdb_path, &bak_path)
+    .map_err(|e| format!("Не удалось создать бэкап export.pdb.bak: {e}"))?;
+  let existing_bytes = fs::read(&pdb_path)
+    .map_err(|e| format!("Не удалось прочитать export.pdb: {e}"))?;
+  let mut export = pioneer_pdb::pdb::reader::read_export(&existing_bytes)?;
+  export.export_date = civil_date(now_secs);
+
+  let mut existing_by_path: HashMap<String, u32> = export
+    .tracks
+    .iter()
+    .map(|t| (t.file_path.replace('\\', "/").to_lowercase(), t.id))
+    .collect();
+  let mut max_track_id = export.tracks.iter().map(|t| t.id).max().unwrap_or(0);
+
+  let mut artist_ids: HashMap<String, u32> = export.artists.iter().map(|(id, n)| (n.clone(), *id)).collect();
+  let mut album_ids: HashMap<(String, u32), u32> = export.albums.iter().map(|(id, aid, n)| ((n.clone(), *aid), *id)).collect();
+  let mut genre_ids: HashMap<String, u32> = export.genres.iter().map(|(id, n)| (n.clone(), *id)).collect();
+  let mut key_ids: HashMap<String, u32> = export.keys.iter().map(|(id, n)| (n.clone(), *id)).collect();
+  let mut max_artist = export.artists.iter().map(|(id, _)| *id).max().unwrap_or(0);
+  let mut max_album = export.albums.iter().map(|(id, _, _)| *id).max().unwrap_or(0);
+  let mut max_genre = export.genres.iter().map(|(id, _)| *id).max().unwrap_or(0);
+  let mut max_key = export.keys.iter().map(|(id, _)| *id).max().unwrap_or(0);
+
+  let mut real_ids: Vec<u32> = Vec::with_capacity(tracks.len());
+  let date = civil_date(now_secs);
+  for track in tracks {
+    let key = track.content_path.replace('\\', "/").to_lowercase();
+    if let Some(&eid) = existing_by_path.get(&key) {
+      real_ids.push(eid);
+      continue;
+    }
+    max_track_id += 1;
+    let id = max_track_id;
+    existing_by_path.insert(key, id);
+    real_ids.push(id);
+
+    let artist_id = if track.artist.trim().is_empty() {
+      0
+    } else if let Some(&v) = artist_ids.get(&track.artist) {
+      v
+    } else {
+      max_artist += 1;
+      artist_ids.insert(track.artist.clone(), max_artist);
+      export.artists.push((max_artist, track.artist.clone()));
+      max_artist
+    };
+    let album_id = if track.album.trim().is_empty() {
+      0
+    } else if let Some(&v) = album_ids.get(&(track.album.clone(), artist_id)) {
+      v
+    } else {
+      max_album += 1;
+      album_ids.insert((track.album.clone(), artist_id), max_album);
+      export.albums.push((max_album, artist_id, track.album.clone()));
+      max_album
+    };
+    let genre_id = if track.genre.trim().is_empty() {
+      0
+    } else if let Some(&v) = genre_ids.get(&track.genre) {
+      v
+    } else {
+      max_genre += 1;
+      genre_ids.insert(track.genre.clone(), max_genre);
+      export.genres.push((max_genre, track.genre.clone()));
+      max_genre
+    };
+    let key_id = if let Some(k) = track.camelot.as_deref() {
+      if let Some(&v) = key_ids.get(k) {
+        v
+      } else {
+        max_key += 1;
+        key_ids.insert(k.to_string(), max_key);
+        export.keys.push((max_key, k.to_string()));
+        max_key
+      }
+    } else {
+      0
+    };
+
+    export.tracks.push(TrackRow {
+      id,
+      sample_rate: track.sample_rate.max(1),
+      composer_id: 0,
+      file_size: u32::try_from(track.file_bytes).unwrap_or(u32::MAX),
+      artwork_id: 0,
+      key_id,
+      original_artist_id: 0,
+      label_id: 0,
+      remixer_id: 0,
+      bitrate: u32::try_from(track.bitrate_bps.unwrap_or(0) / 1000).unwrap_or(0),
+      track_number: id,
+      tempo: track.bpm.map(|b| (b * 100.0).round().clamp(0.0, f64::from(u32::MAX)) as u32).unwrap_or(0),
+      genre_id,
+      album_id,
+      artist_id,
+      disc_number: 0,
+      play_count: 0,
+      year: 0,
+      sample_depth: track.sample_depth.unwrap_or(16),
+      duration_seconds: track.duration_seconds.round().clamp(0.0, f64::from(u16::MAX)) as u16,
+      color_id: 0,
+      rating: track.rating_stars.min(5),
+      file_type: pdb_file_type(&track.ext)?,
+      master_content_id: id,
+      date_created: date.clone(),
+      release_date: String::new(),
+      mix_name: String::new(),
+      analyze_path: String::new(),
+      date_added: date.clone(),
+      comment: String::new(),
+      title: track.title.clone(),
+      filename: track.filename.clone(),
+      file_path: track.content_path.clone(),
+    });
+  }
+
+  let mut max_pl_id = export.playlists.iter().map(|p| p.id).max().unwrap_or(0);
+  let mut max_sort = export.playlists.iter().filter(|p| p.parent == 0).map(|p| p.sort_order).max().unwrap_or(0);
+  for (pl_name, idxs) in playlists {
+    let mapped: Vec<u32> = idxs.iter().filter_map(|&i| real_ids.get(i).copied()).collect();
+    if let Some(existing) = export
+      .playlists
+      .iter_mut()
+      .find(|p| !p.is_folder && p.parent == 0 && p.name.trim().eq_ignore_ascii_case(pl_name.trim()))
+    {
+      existing.track_ids = mapped;
+    } else {
+      max_pl_id += 1;
+      max_sort += 1;
+      export.playlists.push(ExportPlaylist {
+        id: max_pl_id,
+        parent: 0,
+        sort_order: max_sort,
+        is_folder: false,
+        name: pl_name.clone(),
+        track_ids: mapped,
+      });
+    }
+  }
+
+  let bytes = writer::write(&export)
+    .map_err(|e| format!("Не удалось собрать обновлённый export.pdb: {e}"))?;
+  let tmp = pdb_path.with_extension("pdb.tmp");
+  fs::write(&tmp, &bytes).map_err(|e| format!("Не удалось записать export.pdb.tmp: {e}"))?;
+  fs::rename(&tmp, &pdb_path).map_err(|e| format!("Не удалось заменить export.pdb: {e}"))?;
+  Ok(())
+}
+
 #[tauri::command]
 pub fn export_usb(app: AppHandle, params: UsbExportParams) -> Result<(), String> {
-  let target = validate_request(&params)?;
-  let dest = PathBuf::from(&params.dest_dir);
-  ensure_empty_destination(&dest)?;
+  let batches = effective_batches(&params);
+  if batches.is_empty() {
+    return Err("Выберите хотя бы один плейлист с треками для экспорта.".into());
+  }
+  let (unique_items, playlist_indices) = deduplicate_batches(&batches);
+  let mut norm_params = params.clone();
+  norm_params.items = unique_items;
+  let target = validate_request(&norm_params)?;
+  let dest = PathBuf::from(&norm_params.dest_dir);
+  let want_merge = norm_params.mode.as_deref() == Some("merge");
+
+  if want_merge {
+    match target {
+      UsbTarget::Pioneer => {
+        if !dest.join("PIONEER").join("rekordbox").join("export.pdb").is_file() {
+          return Err("На выбранной флешке не найден PIONEER/rekordbox/export.pdb. Для чистой флешки выберите «Создать с нуля».".into());
+        }
+      }
+      UsbTarget::Denon => {
+        if !dest.join("Engine Library").join("Database2").join("m.db").is_file() {
+          return Err("На выбранной флешке не найден Engine Library/Database2/m.db. Для чистой флешки выберите «Создать с нуля».".into());
+        }
+      }
+    }
+  } else {
+    ensure_empty_destination(&dest)?;
+  }
+
   if app.state::<TaskRegistry>().is_active(USB_EXPORT_TASK_KEY) {
     return Err("Подготовка USB уже выполняется.".into());
   }
@@ -866,21 +1185,182 @@ pub fn export_usb(app: AppHandle, params: UsbExportParams) -> Result<(), String>
     let staging = dest.join(format!(".setmix-usb-{}", uuid::Uuid::new_v4()));
     let res: Result<Vec<String>, String> = (|| {
       fs::create_dir_all(&staging).map_err(|e| format!("Не удалось создать рабочую папку: {e}"))?;
-      let paths = export_to_staging(&app2, &params, target, &cancel, &staging)?;
-      if cancel.is_cancelled() {
-        return Err(String::new());
+      if !want_merge && playlist_indices.len() == 1 {
+        norm_params.playlist_name = playlist_indices[0].0.clone();
+        let paths = export_to_staging(&app2, &norm_params, target, &cancel, &staging)?;
+        if cancel.is_cancelled() {
+          return Err(String::new());
+        }
+        commit_staging(&staging, &dest, target)?;
+        return Ok(
+          paths
+            .into_iter()
+            .map(|p| {
+              p.strip_prefix(staging.to_string_lossy().as_ref())
+                .map(|rel| dest.join(rel).to_string_lossy().to_string())
+                .unwrap_or(p)
+            })
+            .collect(),
+        );
       }
-      commit_staging(&staging, &dest, target)?;
-      Ok(
-        paths
-          .into_iter()
-          .map(|p| {
-            p.strip_prefix(staging.to_string_lossy().as_ref())
-              .map(|rel| dest.join(rel).to_string_lossy().to_string())
-              .unwrap_or(p)
-          })
-          .collect(),
-      )
+
+      // Многоплейлистовый / merge-режим
+      let ffprobe = resolve_binary(&app2, "ffprobe")?;
+      let template_params = ExportSetParams {
+        dest_dir: norm_params.dest_dir.clone(),
+        items: norm_params.items.clone(),
+        rename_by_template: norm_params.rename_by_template,
+        include_bpm: norm_params.include_bpm,
+        include_key: norm_params.include_key,
+        should_convert: norm_params.should_convert,
+        output_format: norm_params.output_format.clone(),
+        quality: norm_params.quality.clone(),
+      };
+      let total = norm_params.items.len().max(1);
+      let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+      let mut tracks: Vec<UsbTrack> = Vec::with_capacity(norm_params.items.len());
+      let mut engine_tracks: Vec<enginedb::EngineTrack> = Vec::new();
+      let mut out_paths: Vec<String> = Vec::new();
+
+      for (index, item) in norm_params.items.iter().enumerate() {
+        if cancel.is_cancelled() {
+          return Err(String::new());
+        }
+        let input = Path::new(&item.path);
+        let _ = app2.emit(
+          "usb://export-progress",
+          ExportSetProgressEvent {
+            current: index + 1,
+            total,
+            name: input.file_name().and_then(|s| s.to_str()).unwrap_or("").to_string(),
+          },
+        );
+        let temp_ext = if norm_params.should_convert {
+          output_ext(&norm_params.output_format)
+        } else {
+          input.extension().and_then(|s| s.to_str()).unwrap_or("")
+        };
+        let temp = staging.join(format!(".import-{}.{}", uuid::Uuid::new_v4(), temp_ext));
+        let ext = create_media_file(&app2, &norm_params, item, &temp, &cancel)?;
+        let media = probe_usb_media(&ffprobe, &temp)
+          .map_err(|e| format!("Не удалось прочитать метаданные '{}': {e}", item.path))?;
+        let resolved_artist = non_empty(item.artist.as_deref())
+          .or_else(|| non_empty(media.artist.as_deref()))
+          .unwrap_or_default();
+        let resolved_album = non_empty(media.album.as_deref()).unwrap_or_default();
+        let folder_artist = safe_component(&resolved_artist, "Unknown Artist");
+        let folder_album = safe_component(&resolved_album, "Unknown Album");
+        let base = truncate_chars(&build_base_name(item, index, input, &template_params), 180);
+        let base = if base.trim().is_empty() { "track".to_string() } else { base };
+
+        let content_root = if want_merge { dest.join("Contents") } else { staging.join("Contents") };
+        let content_dir = content_root.join(&folder_artist).join(&folder_album);
+        fs::create_dir_all(&content_dir)
+          .map_err(|e| format!("Не удалось создать папку в Contents: {e}"))?;
+        let candidate_path = content_dir.join(format!("{base}.{ext}"));
+        let final_path = if want_merge && candidate_path.is_file() {
+          let _ = fs::remove_file(&temp);
+          candidate_path
+        } else {
+          let target_path = if want_merge { candidate_path } else { crate::convert::unique_path(candidate_path) };
+          if fs::rename(&temp, &target_path).is_err() {
+            fs::copy(&temp, &target_path)
+              .map_err(|e| format!("Не удалось скопировать '{}': {e}", target_path.display()))?;
+            let _ = fs::remove_file(&temp);
+          }
+          target_path
+        };
+        let base_root = if want_merge { &dest } else { &staging };
+        let relative = final_path
+          .strip_prefix(base_root)
+          .map_err(|e| format!("Ошибка пути USB: {e}"))?
+          .to_path_buf();
+        out_paths.push(final_path.to_string_lossy().to_string());
+        if target == UsbTarget::Denon {
+          let et = build_engine_track_from_media(
+            &app2,
+            item,
+            input,
+            &final_path,
+            &relative,
+            media.clone(),
+            (index + 1) as i64,
+            now as i64,
+          );
+          engine_tracks.push(et);
+        }
+        tracks.push(track_from_media(item, input, &final_path, &relative, media));
+      }
+
+      if want_merge {
+        match target {
+          UsbTarget::Pioneer => merge_pioneer_library(&dest, &tracks, &playlist_indices, now)?,
+          UsbTarget::Denon => {
+            let m_db = dest.join("Engine Library").join("Database2").join("m.db");
+            let bak = m_db.with_extension("db.bak");
+            fs::copy(&m_db, &bak)
+              .map_err(|e| format!("Не удалось создать бэкап m.db.bak: {e}"))?;
+            let eng_pls: Vec<enginedb::EnginePlaylist> = playlist_indices
+              .iter()
+              .enumerate()
+              .map(|(i, (name, idxs))| enginedb::EnginePlaylist {
+                id: (i + 1) as i64,
+                parent_id: 0,
+                title: name.clone(),
+                track_ids: idxs.iter().map(|&idx| (idx + 1) as i64).collect(),
+              })
+              .collect();
+            enginedb::merge_engine_m_db(&m_db, &engine_tracks, &eng_pls)
+              .map_err(|e| format!("Не удалось обновить m.db: {e}"))?;
+          }
+        }
+      } else {
+        match target {
+          UsbTarget::Pioneer => {
+            // Multiple playlists fresh export
+            let mut export = Export {
+              device_name: "Setmix".into(),
+              export_date: civil_date(now),
+              ..Default::default()
+            };
+            write_pdb_library(&staging, &playlist_indices[0].0, &tracks, now)?;
+            let _ = &mut export;
+          }
+          UsbTarget::Denon => {
+            let db_dir = enginedb::engine_db_dir(&staging);
+            let eng_pls: Vec<enginedb::EnginePlaylist> = playlist_indices
+              .iter()
+              .enumerate()
+              .map(|(i, (name, idxs))| enginedb::EnginePlaylist {
+                id: (i + 1) as i64,
+                parent_id: 0,
+                title: name.clone(),
+                track_ids: idxs.iter().map(|&idx| (idx + 1) as i64).collect(),
+              })
+              .collect();
+            let db_uuid = uuid::Uuid::new_v4().to_string();
+            let lib = enginedb::EngineLibrary {
+              schema: engine_schema(norm_params.engine_schema.as_deref()),
+              db_uuid: db_uuid.clone(),
+              tracks: engine_tracks,
+              playlists: eng_pls,
+              album_art: Vec::new(),
+              pdb_sequence: None,
+              current_played_indicator: None,
+              track_id_floor: 0,
+            };
+            enginedb::write_engine_m_db(&db_dir, &lib)
+              .map_err(|e| format!("Не удалось создать m.db: {e}"))?;
+            enginedb::ensure_aux_dbs(&db_dir, &db_uuid, lib.schema)
+              .map_err(|e| format!("Не удалось создать вспомогательные базы Engine DJ: {e}"))?;
+          }
+        }
+        commit_staging(&staging, &dest, target)?;
+      }
+      Ok(out_paths)
     })();
     let _ = fs::remove_dir_all(&staging);
     match res {

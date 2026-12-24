@@ -567,3 +567,272 @@ pub(crate) fn insert_playlists(conn: &Connection, library: &EngineLibrary) -> En
     }
     Ok(())
 }
+
+/// Summary returned by [`merge_engine_m_db`].
+#[derive(Debug, Clone, Default)]
+pub struct MergeSummary {
+    pub added_tracks: usize,
+    pub reused_tracks: usize,
+    pub updated_playlists: usize,
+    pub added_playlists: usize,
+}
+
+/// Merge `new_tracks` and `playlists` into an existing `m.db` without removing
+/// unrelated tracks, playlists, cues, or play history.
+pub fn merge_engine_m_db(
+    m_db_path: &Path,
+    new_tracks: &[EngineTrack],
+    playlists: &[EnginePlaylist],
+) -> EngineResult<MergeSummary> {
+    let local = local_db_path("merge");
+    std::fs::copy(m_db_path, &local)?;
+    let res = merge_m_db_local(&local, new_tracks, playlists);
+    let out = res.and_then(|summary| {
+        copy_db(&local, m_db_path)?;
+        Ok(summary)
+    });
+    let _ = remove_db_files(&local);
+    out
+}
+
+fn norm_db_path(p: &str) -> String {
+    p.replace('\\', "/").to_ascii_lowercase()
+}
+
+fn merge_m_db_local(
+    local: &Path,
+    new_tracks: &[EngineTrack],
+    playlists: &[EnginePlaylist],
+) -> EngineResult<MergeSummary> {
+    let mut conn = Connection::open(local)?;
+    let (db_uuid, major): (String, i64) = conn.query_row(
+        "SELECT uuid, schemaVersionMajor FROM Information LIMIT 1",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let schema = if major <= 2 {
+        SchemaVersion::V2_21_0
+    } else {
+        SchemaVersion::LATEST
+    };
+
+    let mut summary = MergeSummary::default();
+    let tx = conn.transaction()?;
+
+    let mut existing_by_path: HashMap<String, i64> = HashMap::new();
+    let mut max_track_id: i64 = tx
+        .query_row(
+            "SELECT seq FROM sqlite_sequence WHERE name = 'Track'",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .optional()?
+        .unwrap_or(0);
+    {
+        let mut stmt = tx.prepare("SELECT id, path FROM Track")?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, Option<String>>(1)?))
+        })?;
+        for row in rows {
+            let (id, path_opt) = row?;
+            if id > max_track_id {
+                max_track_id = id;
+            }
+            if let Some(p) = path_opt {
+                existing_by_path.insert(norm_db_path(&p), id);
+            }
+        }
+    }
+
+    let mut insert_track = tx.prepare(
+        "INSERT INTO Track (id, length, bpm, year, path, filename, bitrate, bpmAnalyzed,
+           albumArtId, fileBytes, title, artist, album, genre, comment, label, composer,
+           remixer, key, rating, timeLastPlayed, isPlayed, fileType, isAnalyzed, dateCreated,
+           dateAdded, isAvailable, isMetadataOfPackedTrackChanged,
+           isPerfomanceDataOfPackedTrackChanged, playedIndicator, isMetadataImported,
+           pdbImportKey, isBeatGridLocked, originDatabaseUuid, originTrackId, streamingFlags,
+           explicitLyrics)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
+           ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?25, 1, 0, 0, ?26, 1, NULL, 0, ?27, ?1, 0, 0)",
+    )?;
+    let mut performance = tx.prepare(
+        "UPDATE PerformanceData SET trackData = ?2, overviewWaveFormData = ?3, beatData = ?4,
+           quickCues = ?5, loops = ?6, thirdPartySourceId = 1, activeOnLoadLoops = 0
+         WHERE trackId = ?1",
+    )?;
+    let loops = encode_empty_loops();
+
+    let mut id_map: HashMap<i64, i64> = HashMap::new();
+    for t in new_tracks {
+        let key = norm_db_path(&t.path);
+        if let Some(&existing_id) = existing_by_path.get(&key) {
+            id_map.insert(t.id, existing_id);
+            summary.reused_tracks += 1;
+            continue;
+        }
+        max_track_id += 1;
+        let real_id = max_track_id;
+        existing_by_path.insert(key, real_id);
+        id_map.insert(t.id, real_id);
+        summary.added_tracks += 1;
+
+        let played = t.played.clone().unwrap_or_default();
+        insert_track.execute(params![
+            real_id,
+            t.length_seconds,
+            t.bpm.map(|b| b.round() as i64),
+            t.year,
+            t.path,
+            t.filename,
+            t.bitrate_kbps,
+            t.bpm,
+            t.album_art_id,
+            t.file_bytes,
+            t.title,
+            t.artist,
+            t.album,
+            t.genre,
+            t.comment,
+            t.label,
+            t.composer,
+            t.remixer,
+            t.key.map(i64::from),
+            t.rating,
+            played.time_last_played,
+            played.is_played.unwrap_or(0),
+            t.file_type,
+            t.is_analyzed(),
+            t.date_added,
+            played.played_indicator,
+            db_uuid,
+        ])?;
+        let (track_data, overview, beat_data) = match (t.sample_rate, t.sample_count) {
+            (Some(rate), Some(count)) if t.is_analyzed() => (
+                Some(encode_track_data(schema, rate, count, t.key)),
+                t.overview
+                    .as_deref()
+                    .map(|o| encode_overview(schema, count, o)),
+                Some(encode_beat_data(schema, rate, count, &t.grid)),
+            ),
+            _ => (None, None, None),
+        };
+        let _ = performance.execute(params![
+            real_id,
+            track_data,
+            overview,
+            beat_data,
+            encode_quick_cues(&t.hot_cues, t.main_cue),
+            loops,
+        ]);
+    }
+    drop(insert_track);
+    drop(performance);
+
+    if max_track_id > 0
+        && tx.execute(
+            "UPDATE sqlite_sequence SET seq = ?1 WHERE name = 'Track'",
+            params![max_track_id],
+        )? == 0
+    {
+        tx.execute(
+            "INSERT INTO sqlite_sequence (name, seq) VALUES ('Track', ?1)",
+            params![max_track_id],
+        )?;
+    }
+
+    let mut root_playlists_by_title: HashMap<String, i64> = HashMap::new();
+    let mut max_playlist_id: i64 = tx
+        .query_row("SELECT COALESCE(MAX(id), 0) FROM Playlist", [], |r| r.get(0))?;
+    let mut tail_root_id: Option<i64> = None;
+    {
+        let mut stmt = tx.prepare(
+            "SELECT id, title, parentListId, nextListId FROM Playlist",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, i64>(3)?,
+            ))
+        })?;
+        for row in rows {
+            let (id, title_opt, parent_id, next_id) = row?;
+            if id > max_playlist_id {
+                max_playlist_id = id;
+            }
+            if parent_id == 0 {
+                if let Some(title) = title_opt {
+                    root_playlists_by_title.insert(title.trim().to_lowercase(), id);
+                }
+                if next_id == 0 {
+                    tail_root_id = Some(id);
+                }
+            }
+        }
+    }
+
+    let mut max_entity_id: i64 = tx
+        .query_row("SELECT COALESCE(MAX(id), 0) FROM PlaylistEntity", [], |r| r.get(0))?;
+
+    for list in playlists {
+        let title_key = list.title.trim().to_lowercase();
+        let list_id = if let Some(&existing_id) = root_playlists_by_title.get(&title_key) {
+            tx.execute(
+                "UPDATE Playlist SET lastEditTime = strftime('%Y-%m-%d %H:%M:%S', 'now'), isExplicitlyExported = 1 WHERE id = ?1",
+                params![existing_id],
+            )?;
+            tx.execute(
+                "DELETE FROM PlaylistEntity WHERE listId = ?1",
+                params![existing_id],
+            )?;
+            summary.updated_playlists += 1;
+            existing_id
+        } else {
+            max_playlist_id += 1;
+            let new_id = max_playlist_id;
+            tx.execute(
+                "INSERT INTO Playlist (id, title, parentListId, isPersisted, nextListId, lastEditTime, isExplicitlyExported)
+                 VALUES (?1, ?2, 0, 1, 0, strftime('%Y-%m-%d %H:%M:%S', 'now'), 1)",
+                params![new_id, list.title],
+            )?;
+            if let Some(prev_tail) = tail_root_id {
+                tx.execute(
+                    "UPDATE Playlist SET nextListId = ?1 WHERE id = ?2",
+                    params![new_id, prev_tail],
+                )?;
+            }
+            tail_root_id = Some(new_id);
+            root_playlists_by_title.insert(title_key, new_id);
+            summary.added_playlists += 1;
+            new_id
+        };
+
+        let mut seen = HashSet::new();
+        let mapped: Vec<i64> = list
+            .track_ids
+            .iter()
+            .filter_map(|old_id| id_map.get(old_id).copied())
+            .filter(|real_id| seen.insert(*real_id))
+            .collect();
+
+        let first_eid = max_entity_id + 1;
+        let mut insert_entity = tx.prepare(
+            "INSERT INTO PlaylistEntity (id, listId, trackId, databaseUuid, nextEntityId, membershipReference)
+             VALUES (?1, ?2, ?3, ?4, ?5, 0)",
+        )?;
+        for (idx, real_track_id) in mapped.iter().enumerate() {
+            max_entity_id += 1;
+            let next_eid = if idx + 1 < mapped.len() {
+                first_eid + idx as i64 + 1
+            } else {
+                0
+            };
+            insert_entity.execute(params![max_entity_id, list_id, real_track_id, db_uuid, next_eid])?;
+        }
+    }
+
+    tx.commit()?;
+    close_db(conn)?;
+    Ok(summary)
+}

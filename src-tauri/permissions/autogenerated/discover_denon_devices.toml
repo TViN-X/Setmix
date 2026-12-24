@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-discover-denon-devices"
+description = "Enables the discover_denon_devices command without any pre-configured scope."
+commands.allow = ["discover_denon_devices"]
+
+[[permission]]
+identifier = "deny-discover-denon-devices"
+description = "Denies the discover_denon_devices command without any pre-configured scope."
+commands.deny = ["discover_denon_devices"]

@@ -1958,6 +1958,8 @@ function App() {
       {exportSetDialogOpen ? (
         <ExportDialog
           jobs={exportSetTargetJobs}
+          playlists={playlists}
+          activePlaylistId={activePlaylistId}
           activePlaylistName={activePlaylist?.name ?? null}
           activePlaylistDirty={activePlaylistDirty}
           defaultPlaylistName={exportDefaultName}

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-inspect-usb-destination"
+description = "Enables the inspect_usb_destination command without any pre-configured scope."
+commands.allow = ["inspect_usb_destination"]
+
+[[permission]]
+identifier = "deny-inspect-usb-destination"
+description = "Denies the inspect_usb_destination command without any pre-configured scope."
+commands.deny = ["inspect_usb_destination"]

@@ -3,6 +3,7 @@
 mod analysis;
 mod convert;
 mod covers;
+mod denon_net;
 mod export;
 mod ffmpeg;
 mod models;
@@ -28,6 +29,12 @@ fn main() {
       export::cancel_export,
       usb_export::export_usb,
       usb_export::cancel_usb_export,
+      usb_export::inspect_usb_destination,
+      denon_net::load_denon_net_config,
+      denon_net::save_denon_net_config,
+      denon_net::discover_denon_devices,
+      denon_net::list_denon_drives,
+      denon_net::export_denon_network,
       probe::get_file_infos,
       probe::get_file_infos_enriched,
       probe::scan_dropped_paths,
