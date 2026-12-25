@@ -270,6 +270,185 @@ pub fn clear_library(app: AppHandle) -> Result<(), String> {
   Ok(())
 }
 
+/// Сохраняет резервную копию БД (плейлисты, папки и кэш анализа) в zip-архив.
+/// Возвращает количество сохранённых JSON-файлов.
+#[tauri::command]
+pub fn backup_library_db(app: AppHandle, dest_path: String) -> Result<u64, String> {
+  use std::io::Write;
+  use zip::write::SimpleFileOptions;
+
+  let _guard = STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+  let dest = PathBuf::from(dest_path.trim());
+  if let Some(parent) = dest.parent() {
+    if !parent.as_os_str().is_empty() {
+      fs::create_dir_all(parent)
+        .map_err(|e| format!("Не удалось создать папку для резервной копии: {e}"))?;
+    }
+  }
+
+  let file = fs::File::create(&dest)
+    .map_err(|e| format!("Не удалось создать файл резервной копии: {e}"))?;
+  let mut zip = zip::ZipWriter::new(file);
+  let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+
+  let mut playlists_count: u64 = 0;
+  let mut analysis_count: u64 = 0;
+
+  let pl_dir = playlists_dir(&app)?;
+  if let Ok(entries) = fs::read_dir(&pl_dir) {
+    for entry in entries.flatten() {
+      let path = entry.path();
+      if !path.is_file() || path.extension().and_then(|e| e.to_str()) != Some("json") {
+        continue;
+      }
+      let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
+      let bytes = fs::read(&path)
+        .map_err(|e| format!("Не удалось прочитать файл '{name}': {e}"))?;
+      zip
+        .start_file(format!("playlists/{name}"), options)
+        .map_err(|e| format!("Ошибка записи в архив: {e}"))?;
+      zip
+        .write_all(&bytes)
+        .map_err(|e| format!("Ошибка записи данных в архив: {e}"))?;
+      playlists_count += 1;
+    }
+  }
+
+  if let Ok(an_dir) = crate::analysis::analysis_dir(&app) {
+    if let Ok(entries) = fs::read_dir(&an_dir) {
+      for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() || path.extension().and_then(|e| e.to_str()) != Some("json") {
+          continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
+        let bytes = fs::read(&path)
+          .map_err(|e| format!("Не удалось прочитать файл анализа '{name}': {e}"))?;
+        zip
+          .start_file(format!("track_analysis/{name}"), options)
+          .map_err(|e| format!("Ошибка записи в архив: {e}"))?;
+        zip
+          .write_all(&bytes)
+          .map_err(|e| format!("Ошибка записи данных анализа в архив: {e}"))?;
+        analysis_count += 1;
+      }
+    }
+  }
+
+  let manifest = serde_json::json!({
+    "version": 1,
+    "createdAt": now_ms(),
+    "playlistsFiles": playlists_count,
+    "analysisFiles": analysis_count,
+  });
+  let manifest_bytes = serde_json::to_vec_pretty(&manifest)
+    .map_err(|e| format!("Не удалось сформировать манифест: {e}"))?;
+  zip
+    .start_file("manifest.json", options)
+    .map_err(|e| format!("Ошибка записи манифеста в архив: {e}"))?;
+  zip
+    .write_all(&manifest_bytes)
+    .map_err(|e| format!("Ошибка записи манифеста: {e}"))?;
+
+  zip
+    .finish()
+    .map_err(|e| format!("Не удалось завершить создание архива: {e}"))?;
+
+  Ok(playlists_count + analysis_count)
+}
+
+/// Восстанавливает БД (плейлисты, папки и кэш анализа) из zip-архива.
+/// Возвращает количество восстановленных JSON-файлов.
+#[tauri::command]
+pub fn restore_library_db(app: AppHandle, src_path: String) -> Result<u64, String> {
+  use std::io::Read;
+
+  let _guard = STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+  let src = PathBuf::from(src_path.trim());
+  if !src.is_file() {
+    return Err("Файл резервной копии не найден".to_string());
+  }
+
+  let file = fs::File::open(&src)
+    .map_err(|e| format!("Не удалось открыть файл резервной копии: {e}"))?;
+  let mut archive = zip::ZipArchive::new(file)
+    .map_err(|e| format!("Файл не является корректным zip-архивом: {e}"))?;
+
+  // Сначала проверяем, что архив действительно похож на резервную копию Setmix.
+  let mut has_valid_entry = false;
+  for i in 0..archive.len() {
+    let entry = archive
+      .by_index(i)
+      .map_err(|e| format!("Ошибка чтения архива: {e}"))?;
+    let name = entry.name().replace('\\', "/");
+    if name == "manifest.json"
+      || ((name.starts_with("playlists/") || name.starts_with("track_analysis/"))
+        && name.ends_with(".json"))
+    {
+      has_valid_entry = true;
+      break;
+    }
+  }
+  if !has_valid_entry {
+    return Err("В выбранном архиве нет данных библиотеки Setmix".to_string());
+  }
+
+  let pl_dir = playlists_dir(&app)?;
+  let an_dir = crate::analysis::analysis_dir(&app)?;
+
+  // Очищаем текущие JSON-файлы перед восстановлением.
+  for dir in [&pl_dir, &an_dir] {
+    if let Ok(entries) = fs::read_dir(dir) {
+      for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("json") {
+          let _ = fs::remove_file(&p);
+        }
+      }
+    }
+  }
+
+  let mut restored_count: u64 = 0;
+  for i in 0..archive.len() {
+    let mut entry = archive
+      .by_index(i)
+      .map_err(|e| format!("Ошибка чтения элемента архива: {e}"))?;
+    if entry.is_dir() {
+      continue;
+    }
+    let name = entry.name().replace('\\', "/");
+    if name.contains("..") || name.starts_with('/') {
+      continue;
+    }
+    let (target_dir, file_name) = if let Some(rest) = name.strip_prefix("playlists/") {
+      (&pl_dir, rest)
+    } else if let Some(rest) = name.strip_prefix("track_analysis/") {
+      (&an_dir, rest)
+    } else {
+      continue;
+    };
+    if file_name.is_empty()
+      || file_name.contains('/')
+      || !file_name.ends_with(".json")
+    {
+      continue;
+    }
+
+    let mut bytes = Vec::new();
+    entry
+      .read_to_end(&mut bytes)
+      .map_err(|e| format!("Не удалось извлечь '{name}': {e}"))?;
+    if bytes.len() as u64 > MAX_FILE_BYTES {
+      continue;
+    }
+    fs::write(target_dir.join(file_name), &bytes)
+      .map_err(|e| format!("Не удалось записать '{file_name}': {e}"))?;
+    restored_count += 1;
+  }
+
+  Ok(restored_count)
+}
+
 /// Разрешает WebView читать файлы загруженного сета через asset-протокол
 /// (нужно плееру и анализу после загрузки сохранённого сета, т.к. область
 /// доступа живёт в памяти и сбрасывается при перезапуске приложения).

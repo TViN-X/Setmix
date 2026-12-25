@@ -1,18 +1,22 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { PointerEvent as ReactPointerEvent, WheelEvent as ReactWheelEvent } from 'react'
+import type { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, WheelEvent as ReactWheelEvent } from 'react'
 import { convertFileSrc } from '@tauri-apps/api/core'
 import {
   AudioWaveform,
+  Check,
+  ChevronRight,
   Crosshair,
   Grid3x3,
   LoaderCircle,
   Magnet,
   Minus,
   Pause,
+  Pencil,
   Play,
   Plus,
   RotateCcw,
   Save,
+  Sparkles,
   Trash2,
   Volume2,
   VolumeX,
@@ -21,16 +25,21 @@ import {
 import { Button } from '../../../components/ui/button'
 import { basename } from '../../../lib/path'
 import { useI18n } from '../../../lib/i18n'
+import { useAppearance } from '../../../lib/appearance'
 import {
   CUE_COLORS,
+  SECTION_STYLE,
   analyzeTrack,
   decodeWaveform,
   getTrackAnalysis,
   saveTrackAnalysis,
   type CuePoint,
   type TrackAnalysis,
+  type TrackSection,
+  type TrackSectionKind,
 } from '../../../lib/tauri-track-analysis'
 import { loadSavedBpmRange } from '../bpm-range'
+import { areSectionsAdjacent, changeSectionKind, deleteSection, moveSectionBoundary } from '../wave-sections'
 import type { Job } from '../types'
 import {
   computeWaveMedians,
@@ -41,7 +50,7 @@ import {
 const GRID_BRIGHTNESS_STORAGE_KEY = 'setmix:beat-grid-brightness:v1'
 
 const HOT_CUE_COUNT = 8
-const VIEW_H = 150
+const VIEW_H = 176
 const OVERVIEW_H = 52
 /**
  * 7 ступеней масштаба: 1 — максимальное приближение, 7 — максимальное отдаление.
@@ -112,7 +121,7 @@ function zoomLevelForDuration(totalMs: number, durationMs: number) {
 type BeatGridEditorModalProps = {
   job: Job | null
   open: boolean
-  onClose: (handoff?: { timeMs: number; playing: boolean }) => void
+  onClose: (handoff?: { timeMs: number; playing: boolean; blobUrl?: string | null }) => void
   volume: number
   onVolumeChange: (value: number) => void
   onToggleMute: () => void
@@ -139,6 +148,7 @@ export function BeatGridEditorModal({
   sharedAudioRef,
 }: BeatGridEditorModalProps) {
   const { tr } = useI18n()
+  const { waveformTheme, resolvedTheme } = useAppearance()
   const [analysis, setAnalysis] = useState<TrackAnalysis | null>(null)
   const [bins, setBins] = useState<Uint8Array | null>(null)
   /** Медианные уровни полос трека — для цветовой модели волны Traktor. */
@@ -175,6 +185,8 @@ export function BeatGridEditorModal({
   const [overviewWidth, setOverviewWidth] = useState(0)
 
   const audioRef = useRef<HTMLAudioElement | null>(null)
+  const localBlobUrlRef = useRef<string | null>(null)
+  const handedOffBlobRef = useRef(false)
   const rafRef = useRef<number | null>(null)
   const dragRef = useRef<{ kind: 'grid' | 'main' | 'hot'; slot?: number } | null>(null)
   const overviewDragRef = useRef<{
@@ -183,8 +195,17 @@ export function BeatGridEditorModal({
     startX: number
     startStart: number
     startDur: number
+    moved: boolean
   } | null>(null)
   const initialFirstBeatRef = useRef<number>(0)
+  /** Активное перетаскивание границы между секциями в полосе структуры. */
+  const sectionDragRef = useRef<{ index: number; pointerId: number } | null>(null)
+  const sectionStripRef = useRef<HTMLDivElement | null>(null)
+  const sectionMenuRef = useRef<HTMLDivElement | null>(null)
+  const [activeSectionBoundary, setActiveSectionBoundary] = useState<number | null>(null)
+  /** Контекстное меню секции: индекс блока и координаты курсора. */
+  const [sectionMenu, setSectionMenu] = useState<{ index: number; x: number; y: number } | null>(null)
+  const [sectionKindMenuOpen, setSectionKindMenuOpen] = useState(false)
 
   const viewStartRef = useRef(0)
   viewStartRef.current = viewStart
@@ -235,6 +256,10 @@ export function BeatGridEditorModal({
     setPlayheadMs(0)
     setPlaying(false)
     setSelectedSlot(0)
+    sectionDragRef.current = null
+    setActiveSectionBoundary(null)
+    setSectionMenu(null)
+    setSectionKindMenuOpen(false)
     setViewStart(0)
     setViewDuration(0)
     viewStartRef.current = 0
@@ -305,10 +330,14 @@ export function BeatGridEditorModal({
       }
     }
 
-    const audio = new Audio(convertFileSrc(openInputPath ?? ''))
+    handedOffBlobRef.current = false
+    const assetUrl = convertFileSrc(openInputPath ?? '')
+    const audio = new Audio()
     audio.preload = 'auto'
     audio.volume = clamp(volume, 0, 1)
     audioRef.current = audio
+    const controller = new AbortController()
+    let cancelled = false
     const startMs = Math.max(0, initialTimeMs)
     let appliedInitial = false
     const applyInitial = () => {
@@ -329,12 +358,40 @@ export function BeatGridEditorModal({
     const onLoadedMetadata = () => applyInitial()
     audio.addEventListener('ended', onEnded)
     audio.addEventListener('loadedmetadata', onLoadedMetadata)
-    if (audio.readyState >= 1) applyInitial()
+
+    // Загружаем файл в Blob URL в памяти, чтобы не держать OS-блокировку файла при записи тегов
+    // и мгновенно передать готовый буфер главному плееру при закрытии редактора.
+    void fetch(assetUrl, { signal: controller.signal })
+      .then((res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`)
+        return res.blob()
+      })
+      .then((blob) => {
+        if (cancelled) return
+        const url = URL.createObjectURL(blob)
+        localBlobUrlRef.current = url
+        audio.src = url
+        if (audio.readyState >= 1) applyInitial()
+      })
+      .catch((err) => {
+        if (cancelled || (err instanceof DOMException && err.name === 'AbortError')) return
+        audio.src = assetUrl
+        if (audio.readyState >= 1) applyInitial()
+      })
+
     return () => {
+      cancelled = true
+      controller.abort()
       audio.removeEventListener('ended', onEnded)
       audio.removeEventListener('loadedmetadata', onLoadedMetadata)
       audio.pause()
+      audio.removeAttribute('src')
+      audio.load()
       audioRef.current = null
+      if (localBlobUrlRef.current && !handedOffBlobRef.current) {
+        URL.revokeObjectURL(localBlobUrlRef.current)
+      }
+      localBlobUrlRef.current = null
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, openInputPath, sharedAudioRef])
@@ -578,8 +635,14 @@ export function BeatGridEditorModal({
       return
     }
     const audio = audioRef.current
+    const canHandoffBlob = Boolean(audio && audio.currentTime > 0 && localBlobUrlRef.current)
+    if (canHandoffBlob) handedOffBlobRef.current = true
     const handoff = audio && audio.currentTime > 0
-      ? { timeMs: Math.round(audio.currentTime * 1000), playing: !audio.paused }
+      ? {
+          timeMs: Math.round(audio.currentTime * 1000),
+          playing: !audio.paused,
+          blobUrl: localBlobUrlRef.current,
+        }
       : undefined
     onClose(handoff)
   }, [dirty, saving, onClose, tr])
@@ -590,6 +653,7 @@ export function BeatGridEditorModal({
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return
+      if (sectionMenuRef.current) return
       if (e.code === 'Space') {
         e.preventDefault()
         togglePlay()
@@ -621,13 +685,15 @@ export function BeatGridEditorModal({
     const W = mainWidth
     const H = VIEW_H
     if (!(W > 0) || !(H > 0)) return
+    const isLight = resolvedTheme === 'light'
+    const gridRgb = isLight ? '15,23,42' : '255,255,255'
     if (!(viewDuration > 0) || !(durationMs > 0)) {
       const blank = canvas.getContext('2d')
       if (blank) {
         canvas.width = Math.max(1, Math.floor(W * dpr))
         canvas.height = Math.max(1, Math.floor(H * dpr))
         blank.setTransform(dpr, 0, 0, dpr, 0, 0)
-        blank.fillStyle = '#06080c'
+        blank.fillStyle = isLight ? '#f4f7fb' : '#06080c'
         blank.fillRect(0, 0, W, H)
       }
       return
@@ -639,13 +705,13 @@ export function BeatGridEditorModal({
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
     ctx.clearRect(0, 0, W, H)
 
-    // глубокий тёмный фон деки
-    ctx.fillStyle = '#06080c'
+    // фон деки
+    ctx.fillStyle = isLight ? '#f4f7fb' : '#06080c'
     ctx.fillRect(0, 0, W, H)
 
     const brightness = 0.2 + (clamp(gridBrightness, 0, 100) / 100) * 2.2
 
-    const top = 20
+    const top = 22
     const bottom = 18
     const centerY = (top + H - bottom) / 2
     const halfH = (H - top - bottom) / 2
@@ -655,22 +721,95 @@ export function BeatGridEditorModal({
     // многослойная волна Traktor Spectrum
     const startBinFloat = (viewStart / 1000) * bps
     const endBinFloat = ((viewStart + vd) / 1000) * bps
-    drawTraktorWaveform(ctx, bins, medians, W, centerY, halfH, startBinFloat, endBinFloat, 'detail')
+    drawTraktorWaveform(ctx, bins, medians, W, centerY, halfH, startBinFloat, endBinFloat, 'detail', waveformTheme, resolvedTheme)
+
+    // Тонкая верхняя линия структуры в стиле Djay Pro 6 (2px по всей длине секции)
+    const sections = analysis.sections ?? []
+    const sectionAtBar = (barIdx: number): TrackSection | null => {
+      for (const sec of sections) {
+        if (barIdx >= sec.startBar && barIdx < sec.startBar + sec.bars) return sec
+      }
+      return null
+    }
+    const sectionLabelRects: Array<{ x0: number; x1: number }> = []
+    for (const sec of sections) {
+      const sx0 = Math.max(0, xOf(sec.startMs))
+      const sx1 = Math.min(W, xOf(sec.endMs))
+      if (sx1 <= sx0) continue
+      const st = SECTION_STYLE[sec.kind] ?? SECTION_STYLE.groove
+      ctx.fillStyle = st.color
+      ctx.fillRect(sx0, 0, Math.max(1, sx1 - sx0), 2)
+
+      // Деликатная вертикальная линия границы секции (на старте секции)
+      const boundaryX = xOf(sec.startMs)
+      if (boundaryX > 0 && boundaryX < W) {
+        const hex = st.color
+        const r = parseInt(hex.slice(1, 3), 16)
+        const g = parseInt(hex.slice(3, 5), 16)
+        const b = parseInt(hex.slice(5, 7), 16)
+        ctx.strokeStyle = `rgba(${r},${g},${b},${isLight ? '0.65' : '0.55'})`
+        ctx.lineWidth = 1
+        ctx.beginPath()
+        ctx.moveTo(Math.round(boundaryX) + 0.5, 2)
+        ctx.lineTo(Math.round(boundaryX) + 0.5, H - bottom)
+        ctx.stroke()
+      }
+    }
 
     // тонкая осевая линия
-    ctx.strokeStyle = `rgba(255,255,255,${Math.min(0.45, 0.08 * brightness).toFixed(3)})`
+    ctx.strokeStyle = `rgba(${gridRgb},${Math.min(0.45, 0.08 * brightness).toFixed(3)})`
     ctx.lineWidth = 1
     ctx.beginPath()
     ctx.moveTo(0, centerY + 0.5)
     ctx.lineTo(W, centerY + 0.5)
     ctx.stroke()
 
-    // сетка бит в стиле Traktor (с T-образными засечками на тактах)
+    // сетка бит в стиле Djay Pro 6: цветные засечки сверху + номера тактов внутри секции + пилюля названия на такте 1
     const period = 60000 / Math.max(bpm, 1)
     const spacingPx = (period / vd) * W
     const kStart = Math.ceil((viewStart - firstBeatMs) / period)
     const kEnd = Math.floor((viewStart + vd - firstBeatMs) / period)
     const brAlpha = (base: number) => Math.min(1, base * brightness)
+
+    // Сначала рисуем пилюли названий секций на такте 1, запоминая их горизонтальные зоны,
+    // чтобы не рисовать поверх них цифры соседних тактов (например «2»).
+    for (const sec of sections) {
+      const x1 = xOf(sec.startMs)
+      if (x1 < -120 || x1 > W + 10) continue
+      const st = SECTION_STYLE[sec.kind] ?? SECTION_STYLE.groove
+      const hex = st.color
+      const r = parseInt(hex.slice(1, 3), 16)
+      const g = parseInt(hex.slice(3, 5), 16)
+      const b = parseInt(hex.slice(5, 7), 16)
+      const isActive = playheadMs >= sec.startMs && playheadMs < sec.endMs
+      const label = tr(st.labelRu, st.labelEn)
+      ctx.font = '600 10px ui-sans-serif, system-ui, sans-serif'
+      const tw = ctx.measureText(label).width
+      const pillX = x1 + 14
+      const pillW = tw + 10
+      const pillY = 6
+      const pillH = 13
+      if (pillX + pillW < 0 || pillX > W) continue
+      if (xOf(sec.endMs) - x1 < pillW + 18) continue
+
+      ctx.fillStyle = isActive
+        ? `rgba(${r},${g},${b},${isLight ? '0.32' : '0.44'})`
+        : `rgba(${r},${g},${b},${isLight ? '0.18' : '0.28'})`
+      ctx.strokeStyle = `rgba(${r},${g},${b},${isActive ? '0.9' : isLight ? '0.55' : '0.65'})`
+      ctx.lineWidth = 1
+      ctx.beginPath()
+      if (ctx.roundRect) ctx.roundRect(pillX, pillY, pillW, pillH, 3.5)
+      else ctx.rect(pillX, pillY, pillW, pillH)
+      ctx.fill()
+      ctx.stroke()
+
+      ctx.fillStyle = isLight ? '#0f172a' : isActive ? '#ffffff' : hex
+      ctx.textBaseline = 'middle'
+      ctx.fillText(label, pillX + 5, pillY + pillH / 2 + 0.5)
+      ctx.textBaseline = 'alphabetic'
+      sectionLabelRects.push({ x0: pillX - 2, x1: pillX + pillW + 4 })
+    }
+
     ctx.font = '10px ui-monospace, monospace'
     for (let k = kStart; k <= kEnd; k++) {
       const t = firstBeatMs + k * period
@@ -679,8 +818,8 @@ export function BeatGridEditorModal({
       const isBar = ((k % 4) + 4) % 4 === 0
       if (!isBar && spacingPx < 4) continue
       ctx.strokeStyle = isBar
-        ? `rgba(255,255,255,${brAlpha(0.72).toFixed(3)})`
-        : `rgba(255,255,255,${brAlpha(0.24).toFixed(3)})`
+        ? `rgba(${gridRgb},${brAlpha(0.72).toFixed(3)})`
+        : `rgba(${gridRgb},${brAlpha(0.24).toFixed(3)})`
       ctx.lineWidth = isBar ? 1.15 : 1
       ctx.beginPath()
       ctx.moveTo(x, top)
@@ -688,17 +827,35 @@ export function BeatGridEditorModal({
       ctx.stroke()
 
       if (isBar) {
-        // Фирменные горизонтальные T-засечки сверху и снизу тактовой линии
-        ctx.fillStyle = `rgba(255,255,255,${brAlpha(0.88).toFixed(3)})`
-        ctx.fillRect(x - 2.5, top - 1, 5, 1.5)
-        ctx.fillRect(x - 2.5, H - bottom - 0.5, 5, 1.5)
-        if (spacingPx * 4 >= 34) {
-          const barIndex = Math.floor(k / 4) + 1
-          ctx.fillStyle = `rgba(255,255,255,${brAlpha(0.62).toFixed(3)})`
-          ctx.fillText(String(barIndex), x + 5, top - 6)
+        const barIdx = Math.floor(k / 4)
+        const sec = sectionAtBar(barIdx)
+        const tickColor = sec ? (SECTION_STYLE[sec.kind] ?? SECTION_STYLE.groove).color : null
+
+        // Вертикальная засечка такта от верхней цветной линии
+        if (tickColor) {
+          ctx.strokeStyle = tickColor
+          ctx.lineWidth = 1
+          ctx.beginPath()
+          ctx.moveTo(x, 2)
+          ctx.lineTo(x, 8)
+          ctx.stroke()
+        }
+
+        // Номер такта внутри текущей секции (1..N) — как в Djay Pro 6
+        const displayBar = sec ? barIdx - sec.startBar + 1 : barIdx + 1
+        if (spacingPx * 4 >= 26) {
+          const textX = x + 4
+          const labelW = ctx.measureText(String(displayBar)).width
+          const overlapsPill = sectionLabelRects.some(
+            (rect) => textX + labelW > rect.x0 && textX < rect.x1,
+          )
+          if (!overlapsPill) {
+            ctx.fillStyle = `rgba(${gridRgb},${brAlpha(displayBar === 1 ? 0.92 : 0.68).toFixed(3)})`
+            ctx.fillText(String(displayBar), textX, 16)
+          }
         }
       } else if (spacingPx >= 12) {
-        ctx.fillStyle = `rgba(255,255,255,${brAlpha(0.32).toFixed(3)})`
+        ctx.fillStyle = `rgba(${gridRgb},${brAlpha(0.32).toFixed(3)})`
         ctx.fillRect(x - 0.5, H - bottom + 1, 1, 3)
       }
     }
@@ -723,13 +880,14 @@ export function BeatGridEditorModal({
     const mainCue = analysis.mainCueMs
     if (mainCue != null) {
       const x = Math.round(xOf(mainCue)) + 0.5
-      ctx.strokeStyle = '#f8fafc'
+      const cueMainColor = isLight ? '#0f172a' : '#f8fafc'
+      ctx.strokeStyle = cueMainColor
       ctx.lineWidth = 2
       ctx.beginPath()
       ctx.moveTo(x, top - 10)
       ctx.lineTo(x, H - bottom)
       ctx.stroke()
-      ctx.fillStyle = '#f8fafc'
+      ctx.fillStyle = cueMainColor
       ctx.beginPath()
       ctx.moveTo(x, top - 10)
       ctx.lineTo(x + 9, top - 10)
@@ -737,7 +895,7 @@ export function BeatGridEditorModal({
       ctx.lineTo(x, top + 2)
       ctx.closePath()
       ctx.fill()
-      ctx.fillStyle = '#0b0d10'
+      ctx.fillStyle = isLight ? '#ffffff' : '#0b0d10'
       ctx.font = 'bold 9px ui-sans-serif, sans-serif'
       ctx.fillText('M', x + 1.5, top + 6)
     }
@@ -795,8 +953,8 @@ export function BeatGridEditorModal({
       }
     }
 
-    // линейка времени внизу
-    ctx.fillStyle = 'rgba(255,255,255,0.42)'
+    // линейка времени под волной
+    ctx.fillStyle = isLight ? 'rgba(15,23,42,0.58)' : 'rgba(255,255,255,0.42)'
     ctx.font = '10px ui-monospace, monospace'
     const steps = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1200]
     const step = steps.find((s) => (s * 1000 / vd) * W >= 80) ?? 1800
@@ -807,7 +965,7 @@ export function BeatGridEditorModal({
       ctx.fillRect(Math.round(x), H - bottom - 1, 1, 4)
       ctx.fillText(fmtTime(t), x + 4, H - 5)
     }
-  }, [analysis, bins, medians, mainWidth, viewStart, viewDuration, playheadMs, selectedSlot, bpm, firstBeatMs, beatMs, bps, durationMs, gridBrightness])
+  }, [analysis, bins, medians, mainWidth, viewStart, viewDuration, playheadMs, selectedSlot, bpm, firstBeatMs, beatMs, bps, durationMs, gridBrightness, waveformTheme, resolvedTheme, tr])
 
   /** 1 — максимальное приближение, ZOOM_LEVELS — максимальное отдаление. */
   const zoomLevel = useMemo(
@@ -830,12 +988,12 @@ export function BeatGridEditorModal({
     const ctx = off.getContext('2d')
     if (!ctx) return
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-    ctx.fillStyle = '#06080d'
+    ctx.fillStyle = resolvedTheme === 'light' ? '#f4f7fb' : '#06080d'
     ctx.fillRect(0, 0, W, H)
     const totalBins = Math.floor(bins.length / 3)
-    drawTraktorWaveform(ctx, bins, medians, W, H / 2, H / 2 - 5, 0, totalBins, 'overview')
+    drawTraktorWaveform(ctx, bins, medians, W, H / 2, H / 2 - 5, 0, totalBins, 'overview', waveformTheme, resolvedTheme)
     overviewBaseCanvasRef.current = off
-  }, [bins, medians, overviewWidth, durationMs])
+  }, [bins, medians, overviewWidth, durationMs, waveformTheme, resolvedTheme])
 
   // ---- быстрая 60fps отрисовка оверлея overview ----
   useEffect(() => {
@@ -851,11 +1009,12 @@ export function BeatGridEditorModal({
     if (!ctx) return
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
 
+    const isLight = resolvedTheme === 'light'
     const base = overviewBaseCanvasRef.current
     if (base) {
       ctx.drawImage(base, 0, 0, W, H)
     } else {
-      ctx.fillStyle = '#06080d'
+      ctx.fillStyle = isLight ? '#f4f7fb' : '#06080d'
       ctx.fillRect(0, 0, W, H)
     }
 
@@ -864,7 +1023,7 @@ export function BeatGridEditorModal({
 
     // затемнение уже проигранной части
     if (px > 0) {
-      ctx.fillStyle = 'rgba(0,0,0,0.42)'
+      ctx.fillStyle = isLight ? 'rgba(15,23,42,0.10)' : 'rgba(0,0,0,0.42)'
       ctx.fillRect(0, 0, Math.min(W, px), H)
     }
 
@@ -877,7 +1036,7 @@ export function BeatGridEditorModal({
     })
     if (analysis.mainCueMs != null) {
       const x = (analysis.mainCueMs / totalMs) * W
-      ctx.fillStyle = '#f8fafc'
+      ctx.fillStyle = isLight ? '#0f172a' : '#f8fafc'
       ctx.fillRect(x, 2, 2, H - 4)
     }
 
@@ -885,13 +1044,13 @@ export function BeatGridEditorModal({
     const x0 = (viewStart / totalMs) * W
     const x1 = ((viewStart + viewDuration) / totalMs) * W
     const frameW = Math.max(3, x1 - x0)
-    ctx.fillStyle = 'rgba(255,255,255,0.08)'
+    ctx.fillStyle = isLight ? 'rgba(15,23,42,0.08)' : 'rgba(255,255,255,0.08)'
     ctx.fillRect(x0, 0, frameW, H)
-    ctx.strokeStyle = 'rgba(255,255,255,0.88)'
+    ctx.strokeStyle = isLight ? 'rgba(15,23,42,0.78)' : 'rgba(255,255,255,0.88)'
     ctx.lineWidth = 1.5
     ctx.strokeRect(x0 + 0.75, 0.75, Math.max(1.5, frameW - 1.5), H - 1.5)
     // ручки по краям окна
-    ctx.fillStyle = 'rgba(255,255,255,0.9)'
+    ctx.fillStyle = isLight ? 'rgba(15,23,42,0.85)' : 'rgba(255,255,255,0.9)'
     ctx.fillRect(x0, H / 2 - 7, 2.5, 14)
     ctx.fillRect(x0 + frameW - 2.5, H / 2 - 7, 2.5, 14)
 
@@ -902,7 +1061,7 @@ export function BeatGridEditorModal({
     ctx.moveTo(px, 0)
     ctx.lineTo(px, H)
     ctx.stroke()
-  }, [analysis, bins, medians, overviewWidth, viewStart, viewDuration, playheadMs, durationMs])
+  }, [analysis, bins, medians, overviewWidth, viewStart, viewDuration, playheadMs, durationMs, resolvedTheme])
 
   // ---- взаимодействие с основной волной ----
   const timeAtClientX = useCallback((clientX: number, canvas: HTMLCanvasElement) => {
@@ -928,6 +1087,111 @@ export function BeatGridEditorModal({
     })
     return best ? { kind: best.kind, slot: best.slot } : null
   }, [analysis, viewStart, viewDuration])
+
+  // ---- смещение границы между двумя соседними секциями структуры ----
+  const moveSectionToClientX = useCallback((index: number, clientX: number) => {
+    const strip = sectionStripRef.current
+    const rect = strip?.getBoundingClientRect()
+    if (!strip || !rect || !(rect.width > 0) || !(durationMs > 0)) return
+    const targetMs = clamp(((clientX - rect.left) / rect.width) * durationMs, 0, durationMs)
+    const opts = { firstBeatMs, barMs: beatMs * 4, durationMs, snapToBar: snapToGrid }
+    mutate((a) => {
+      const sections = a.sections ?? []
+      const next = moveSectionBoundary(sections, index, targetMs, opts)
+      if (!next) return a
+      return next === sections ? a : { ...a, sections: next }
+    })
+  }, [durationMs, firstBeatMs, beatMs, snapToGrid, mutate])
+
+  const onSectionBoundaryPointerDown = useCallback((index: number, e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || !analysis || !(durationMs > 0)) return
+    e.preventDefault()
+    e.stopPropagation()
+    e.currentTarget.setPointerCapture(e.pointerId)
+    sectionDragRef.current = { index, pointerId: e.pointerId }
+    setActiveSectionBoundary(index)
+  }, [analysis, durationMs])
+
+  const onSectionBoundaryPointerMove = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = sectionDragRef.current
+    if (!drag || drag.pointerId !== e.pointerId) return
+    moveSectionToClientX(drag.index, e.clientX)
+  }, [moveSectionToClientX])
+
+  const endSectionBoundaryDrag = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = sectionDragRef.current
+    if (!drag || drag.pointerId !== e.pointerId) return
+    sectionDragRef.current = null
+    setActiveSectionBoundary(null)
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId)
+    } catch {
+      /* ignore */
+    }
+  }, [])
+
+  // ---- контекстное меню секции: изменить тип / удалить ----
+  const closeSectionMenu = useCallback(() => {
+    setSectionMenu(null)
+    setSectionKindMenuOpen(false)
+  }, [])
+
+  const onSectionContextMenu = useCallback((index: number, e: ReactMouseEvent<HTMLButtonElement>) => {
+    e.preventDefault()
+    e.stopPropagation()
+    const MENU_W = 212
+    const MENU_H = 112
+    const x = Math.min(e.clientX, Math.max(8, window.innerWidth - MENU_W - 8))
+    const y = Math.min(e.clientY, Math.max(8, window.innerHeight - MENU_H - 8))
+    setSectionKindMenuOpen(false)
+    setSectionMenu({ index, x, y })
+  }, [])
+
+  const changeSectionKindAt = useCallback((index: number, kind: TrackSectionKind) => {
+    mutate((a) => {
+      const sections = a.sections ?? []
+      const next = changeSectionKind(sections, index, kind)
+      return next === sections ? a : { ...a, sections: next }
+    })
+    closeSectionMenu()
+  }, [mutate, closeSectionMenu])
+
+  const deleteSectionAt = useCallback((index: number) => {
+    mutate((a) => {
+      const sections = a.sections ?? []
+      const next = deleteSection(sections, index)
+      return next === sections ? a : { ...a, sections: next }
+    })
+    closeSectionMenu()
+  }, [mutate, closeSectionMenu])
+
+  useEffect(() => {
+    if (!sectionMenu) return
+    const onMouseDown = (e: MouseEvent) => {
+      if (sectionMenuRef.current?.contains(e.target as Node)) return
+      closeSectionMenu()
+    }
+    const onScroll = (e: Event) => {
+      if (sectionMenuRef.current?.contains(e.target as Node)) return
+      closeSectionMenu()
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation()
+        closeSectionMenu()
+      }
+    }
+    window.addEventListener('mousedown', onMouseDown, true)
+    window.addEventListener('scroll', onScroll, true)
+    window.addEventListener('blur', closeSectionMenu)
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => {
+      window.removeEventListener('mousedown', onMouseDown, true)
+      window.removeEventListener('scroll', onScroll, true)
+      window.removeEventListener('blur', closeSectionMenu)
+      window.removeEventListener('keydown', onKeyDown, true)
+    }
+  }, [sectionMenu, closeSectionMenu])
 
   const onMainPointerDown = useCallback((e: ReactPointerEvent<HTMLCanvasElement>) => {
     if (!analysis) return
@@ -996,7 +1260,7 @@ export function BeatGridEditorModal({
     zoomToLevel(zoomLevel + (e.deltaY > 0 ? 1 : -1), anchor)
   }, [durationMs, viewStart, viewDuration, zoomLevel, zoomToLevel])
 
-  // ---- взаимодействие с overview: перетаскивание окна просмотра ----
+  // ---- взаимодействие с overview: разграничение перетаскивания рамки и установки курсора ----
   const onOverviewPointerDown = useCallback((e: ReactPointerEvent<HTMLCanvasElement>) => {
     if (!durationMs || overviewWidth <= 0 || viewDuration <= 0) return
     const rect = e.currentTarget.getBoundingClientRect()
@@ -1011,8 +1275,7 @@ export function BeatGridEditorModal({
     else if (x < x0 || x > x1) mode = 'create'
     let startStart = viewStart
     const clickMs = clamp(x / w, 0, 1) * durationMs
-    seek(clickMs)
-    if (mode !== 'move' && mode !== 'left' && mode !== 'right') {
+    if (mode === 'create') {
       startStart = clamp(clickMs - viewDuration / 2, 0, Math.max(0, durationMs - viewDuration))
       viewStartRef.current = startStart
       setViewStart(startStart)
@@ -1023,15 +1286,39 @@ export function BeatGridEditorModal({
       startX: e.clientX,
       startStart,
       startDur: viewDuration,
+      moved: false,
     }
     e.currentTarget.setPointerCapture(e.pointerId)
-  }, [durationMs, overviewWidth, viewStart, viewDuration, seek])
+  }, [durationMs, overviewWidth, viewStart, viewDuration])
 
   const onOverviewPointerMove = useCallback((e: ReactPointerEvent<HTMLCanvasElement>) => {
     const drag = overviewDragRef.current
-    if (!drag || !durationMs) return
-    const rect = e.currentTarget.getBoundingClientRect()
+    const canvas = e.currentTarget
+    const rect = canvas.getBoundingClientRect()
     const w = Math.max(1, rect.width)
+    if (!drag) {
+      if (!durationMs || viewDuration <= 0) {
+        canvas.style.cursor = 'pointer'
+        return
+      }
+      const x = e.clientX - rect.left
+      const x0 = (viewStart / durationMs) * w
+      const x1 = ((viewStart + viewDuration) / durationMs) * w
+      const EDGE = 8
+      if (Math.abs(x - x0) <= EDGE || Math.abs(x - x1) <= EDGE) canvas.style.cursor = 'ew-resize'
+      else if (x >= x0 && x <= x1) canvas.style.cursor = 'grab'
+      else canvas.style.cursor = 'pointer'
+      return
+    }
+    if (!durationMs) return
+    if (!drag.moved && Math.abs(e.clientX - drag.startX) >= 3) {
+      drag.moved = true
+    }
+    if (drag.mode === 'move' || drag.mode === 'create') {
+      canvas.style.cursor = 'grabbing'
+    } else {
+      canvas.style.cursor = 'ew-resize'
+    }
     const maxStart = Math.max(0, durationMs - viewDuration)
     const deltaMs = ((e.clientX - drag.startX) / w) * durationMs
     if (drag.mode === 'move' || drag.mode === 'create') {
@@ -1053,16 +1340,21 @@ export function BeatGridEditorModal({
       setViewStart(drag.startStart)
       setViewDuration(nextDur)
     }
-  }, [durationMs, viewDuration])
+  }, [durationMs, viewStart, viewDuration])
 
   const onOverviewPointerUp = useCallback((e: ReactPointerEvent<HTMLCanvasElement>) => {
+    const drag = overviewDragRef.current
     overviewDragRef.current = null
+    // Устанавливаем курсор проигрывания только при обычном клике (без перетаскивания рамки или её границ).
+    if (drag && !drag.moved && drag.mode !== 'left' && drag.mode !== 'right') {
+      seek(drag.grabMs)
+    }
     try {
       e.currentTarget.releasePointerCapture(e.pointerId)
     } catch {
       /* ignore */
     }
-  }, [])
+  }, [seek])
 
   const zoomBy = useCallback((delta: number) => {
     if (!durationMs) return
@@ -1078,6 +1370,86 @@ export function BeatGridEditorModal({
     setViewStart(0)
   }, [durationMs])
 
+  const applyAutoCues = useCallback(() => {
+    if (!analysis) return
+    const sections = analysis.sections ?? []
+    if (sections.length === 0) return
+    const hasManual = analysis.hotCues.some(Boolean)
+    if (
+      hasManual &&
+      !window.confirm(
+        tr(
+          'Заменить существующие Hot Cue на автоматически найденные секции?',
+          'Replace existing Hot Cues with automatically detected sections?',
+        ),
+      )
+    ) {
+      return
+    }
+    const priority = (s: TrackSection) => {
+      if (s.kind === 'intro') return 0
+      if (s.kind === 'drop') return 1
+      if (s.kind === 'breakdown') return 2
+      if (s.kind === 'buildup') return 3
+      if (s.kind === 'groove') return 4
+      if (s.kind === 'outro') return 5
+      return 6
+    }
+    const picked = [...sections]
+      .sort((a, b) => priority(a) - priority(b) || a.startMs - b.startMs)
+      .slice(0, HOT_CUE_COUNT)
+      .sort((a, b) => a.startMs - b.startMs)
+
+    mutate((a) => {
+      const hot: (CuePoint | null)[] = Array.from({ length: HOT_CUE_COUNT }, () => null)
+      picked.forEach((sec, idx) => {
+        const st = SECTION_STYLE[sec.kind] ?? SECTION_STYLE.groove
+        hot[idx] = {
+          positionMs: clamp(sec.startMs, 0, a.durationMs),
+          label: tr(st.labelRu, st.labelEn),
+          color: st.color,
+        }
+      })
+      return { ...a, hotCues: hot }
+    })
+  }, [analysis, mutate, tr])
+
+  const redetectStructure = useCallback(() => {
+    if (!job || !analysis || reanalyzingDnb) return
+    setReanalyzingDnb(true)
+    setError(null)
+    void (async () => {
+      try {
+        const prevCues = analysis.hotCues
+        const prevMainCue = analysis.mainCueMs
+        const savedRange = loadSavedBpmRange()
+        const nextRaw = await analyzeTrack(
+          job.inputPath,
+          analysis.bpm,
+          true,
+          savedRange.min,
+          savedRange.max,
+          savedRange.profile ?? null,
+        )
+        const merged: TrackAnalysis = {
+          ...nextRaw,
+          mainCueMs: prevMainCue,
+          hotCues: prevCues?.some(Boolean) ? prevCues : nextRaw.hotCues,
+        }
+        initialFirstBeatRef.current = merged.firstBeatMs
+        setAnalysis(merged)
+        const waveBins = decodeWaveform(merged)
+        setBins(waveBins)
+        setMedians(computeWaveMedians(waveBins))
+        setDirty(true)
+      } catch (e) {
+        setError(String(e))
+      } finally {
+        setReanalyzingDnb(false)
+      }
+    })()
+  }, [job, analysis, reanalyzingDnb])
+
   const hotCues: (CuePoint | null)[] = useMemo(() => {
     const arr = analysis?.hotCues ?? []
     return Array.from({ length: HOT_CUE_COUNT }, (_, i) => arr[i] ?? null)
@@ -1092,6 +1464,9 @@ export function BeatGridEditorModal({
   const beatIndex = Math.max(0, Math.floor((playheadMs - firstBeatMs) / Math.max(beatMs, 1)))
   const currentBar = Math.floor(beatIndex / 4) + 1
   const currentBeatInBar = (beatIndex % 4) + 1
+
+  const menuSection =
+    sectionMenu && analysis ? (analysis.sections ?? [])[sectionMenu.index] ?? null : null
 
   return (
     <div
@@ -1204,6 +1579,110 @@ export function BeatGridEditorModal({
                   onPointerMove={onOverviewPointerMove}
                   onPointerUp={onOverviewPointerUp}
                 />
+                {/* Полоска структуры 1:1 под overview-волной (в стиле Djay Pro 6) */}
+                {(analysis.sections ?? []).length > 0 && durationMs > 0 ? (
+                  <div ref={sectionStripRef} className="relative h-7 w-full bg-[#06080d] px-0 py-[3px]">
+                    {(analysis.sections ?? []).map((sec, i) => {
+                      const st = SECTION_STYLE[sec.kind] ?? SECTION_STYLE.groove
+                      const leftPct = clamp((sec.startMs / durationMs) * 100, 0, 100)
+                      const widthPct = clamp(((sec.endMs - sec.startMs) / durationMs) * 100, 0.5, 100 - leftPct)
+                      const pillPx = overviewWidth > 0 ? (widthPct / 100) * overviewWidth : widthPct * 9
+                      const isActive = playheadMs >= sec.startMs && playheadMs < sec.endMs
+                      const hex = st.color
+                      const r = parseInt(hex.slice(1, 3), 16)
+                      const g = parseInt(hex.slice(3, 5), 16)
+                      const b = parseInt(hex.slice(5, 7), 16)
+                      const isLight = resolvedTheme === 'light'
+                      const fullLabel = tr(st.labelRu, st.labelEn)
+                      const shortLabel = tr(st.shortRu, st.shortEn)
+                      const label =
+                        pillPx >= 46
+                          ? fullLabel
+                          : pillPx >= 32
+                            ? shortLabel
+                            : pillPx >= 16
+                              ? String(sec.bars)
+                              : ''
+                      return (
+                        <button
+                          key={`${sec.kind}-${sec.startBar}-${i}`}
+                          type="button"
+                          onClick={() => seek(sec.startMs)}
+                          onContextMenu={(e) => onSectionContextMenu(i, e)}
+                          style={{
+                            left: `${leftPct}%`,
+                            width: `${widthPct}%`,
+                          }}
+                          className="group absolute bottom-[3px] top-[3px] px-[1px] focus:outline-none"
+                          title={`${fullLabel} · ${fmtTime(sec.startMs)}–${fmtTime(sec.endMs)} · ${sec.bars} ${tr('тактов', 'bars')} · ${tr('ПКМ — изменить или удалить', 'right-click to change or delete')}`}
+                        >
+                          <span
+                            className="flex h-full w-full items-center justify-center overflow-hidden rounded-[5px] px-1 text-[11px] leading-none transition-all group-hover:brightness-125"
+                            style={{
+                              backgroundColor: isActive
+                                ? `rgba(${r},${g},${b},${isLight ? 0.85 : 0.62})`
+                                : `rgba(${r},${g},${b},${isLight ? 0.16 : 0.22})`,
+                              color: isActive ? '#ffffff' : isLight ? '#1e293b' : hex,
+                              fontWeight: isActive ? 600 : 500,
+                            }}
+                          >
+                            <span className="truncate">{label}</span>
+                          </span>
+                        </button>
+                      )
+                    })}
+                    {/* Ручки смещения границ между соседними секциями: тянешь — одна растёт, другая сжимается */}
+                    {(analysis.sections ?? []).slice(0, -1).map((sec, i) => {
+                      const next = analysis.sections![i + 1]!
+                      // Ручка есть только у вплотную примыкающих секций: после удаления блока остаётся разрыв.
+                      if (!areSectionsAdjacent(sec, next)) return null
+                      const boundaryMs = sec.endMs
+                      const boundaryPct = clamp((boundaryMs / durationMs) * 100, 0, 100)
+                      const active = activeSectionBoundary === i
+                      const leftSt = SECTION_STYLE[sec.kind] ?? SECTION_STYLE.groove
+                      const rightSt = SECTION_STYLE[next.kind] ?? SECTION_STYLE.groove
+                      return (
+                        <div
+                          key={`boundary-${i}-${sec.kind}-${next.kind}`}
+                          role="separator"
+                          aria-orientation="vertical"
+                          aria-label={`${tr('Граница секций', 'Section boundary')} ${tr(leftSt.labelRu, leftSt.labelEn)} / ${tr(rightSt.labelRu, rightSt.labelEn)}`}
+                          title={`${tr('Потяни, чтобы сместить границу', 'Drag to move boundary')}: ${tr(leftSt.labelRu, leftSt.labelEn)} ↔ ${tr(rightSt.labelRu, rightSt.labelEn)}`}
+                          data-section-boundary={i}
+                          onPointerDown={(e) => onSectionBoundaryPointerDown(i, e)}
+                          onPointerMove={onSectionBoundaryPointerMove}
+                          onPointerUp={endSectionBoundaryDrag}
+                          onPointerCancel={endSectionBoundaryDrag}
+                          style={{ left: `${boundaryPct}%` }}
+                          className="group absolute bottom-0 top-0 z-10 flex w-3 -translate-x-1/2 cursor-col-resize touch-none items-stretch justify-center"
+                        >
+                          <span
+                            className={`my-[3px] w-[2px] rounded-full transition-colors ${
+                              active
+                                ? 'bg-white shadow-[0_0_6px_rgba(255,255,255,0.85)]'
+                                : 'bg-white/35 group-hover:bg-white group-hover:shadow-[0_0_5px_rgba(255,255,255,0.6)]'
+                            }`}
+                          />
+                        </div>
+                      )
+                    })}
+                  </div>
+                ) : (
+                  <div className="flex items-center justify-between gap-2 border-t border-white/[0.08] bg-[#0b0f17] px-2.5 py-1.5">
+                    <span className="text-[10px] font-semibold uppercase tracking-wider text-white/45">
+                      {tr('Структура трека', 'Track structure')}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={reanalyzingDnb || saving}
+                      onClick={redetectStructure}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-indigo-400/30 bg-indigo-500/12 px-2 py-0.5 text-[10px] font-medium text-indigo-200 transition hover:bg-indigo-500/20 disabled:opacity-40"
+                    >
+                      <Sparkles className="h-3 w-3" />
+                      {reanalyzingDnb ? tr('Анализ…', 'Analyzing…') : tr('Определить структуру', 'Detect structure')}
+                    </button>
+                  </div>
+                )}
               </div>
 
               {/* Панель транспорта и инструментов */}
@@ -1548,6 +2027,29 @@ export function BeatGridEditorModal({
                       </h3>
                     </div>
                     <div className="flex items-center gap-1.5">
+                      {(analysis.sections ?? []).length > 0 ? (
+                        <>
+                          <button
+                            type="button"
+                            disabled={reanalyzingDnb || saving}
+                            onClick={redetectStructure}
+                            className="inline-flex h-7 items-center gap-1 rounded-md border border-white/10 bg-white/[0.04] px-2 text-[11px] font-medium text-white/70 transition hover:bg-white/10 hover:text-white disabled:opacity-40"
+                            title={tr('Пересчитать структуру трека (Intro / Break / Build / Drop / Outro)', 'Re-detect track structure (Intro / Break / Build / Drop / Outro)')}
+                          >
+                            <RotateCcw className="h-3 w-3" />
+                            {tr('Структура', 'Phrases')}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={applyAutoCues}
+                            className="inline-flex h-7 items-center gap-1 rounded-md border border-indigo-400/35 bg-indigo-500/15 px-2 text-[11px] font-medium text-indigo-200 transition hover:bg-indigo-500/25"
+                            title={tr('Расставить Hot Cue по найденным секциям трека', 'Place Hot Cues from detected track sections')}
+                          >
+                            <Sparkles className="h-3 w-3" />
+                            {tr('Авто-Cue', 'Auto-Cue')}
+                          </button>
+                        </>
+                      ) : null}
                       <button
                         type="button"
                         onClick={() => setHotCueAtPlayhead(selectedSlot)}
@@ -1691,6 +2193,102 @@ export function BeatGridEditorModal({
           ) : null}
         </div>
       </div>
+      {sectionMenu && menuSection ? (
+        <div
+          ref={sectionMenuRef}
+          role="menu"
+          aria-label={tr('Действия с секцией', 'Section actions')}
+          className="task-context-menu fixed z-[230] w-[212px] rounded-xl border border-white/12 bg-[#101521] p-1.5 text-xs text-white/85 shadow-[0_22px_54px_rgba(0,0,0,0.72)] backdrop-blur-xl"
+          style={{ left: sectionMenu.x, top: sectionMenu.y }}
+          onClick={(e) => e.stopPropagation()}
+          onMouseDown={(e) => e.stopPropagation()}
+          onWheel={(e) => e.stopPropagation()}
+          onContextMenu={(e) => {
+            e.preventDefault()
+            e.stopPropagation()
+          }}
+        >
+          {(() => {
+            const st = SECTION_STYLE[menuSection.kind] ?? SECTION_STYLE.groove
+            return (
+              <div className="mb-1 flex items-center gap-2 rounded-lg border border-white/[0.06] bg-black/30 px-2.5 py-1.5">
+                <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: st.color }} />
+                <span className="truncate text-[11px] font-semibold text-white">{tr(st.labelRu, st.labelEn)}</span>
+                <span className="ml-auto shrink-0 font-mono text-[10px] tabular-nums text-white/45">
+                  {fmtTime(menuSection.startMs)}–{fmtTime(menuSection.endMs)}
+                </span>
+              </div>
+            )
+          })()}
+
+          <div
+            className="relative"
+            onMouseEnter={() => setSectionKindMenuOpen(true)}
+            onMouseLeave={(e) => {
+              if (e.buttons !== 0) return
+              setSectionKindMenuOpen(false)
+            }}
+          >
+            <button
+              type="button"
+              role="menuitem"
+              aria-haspopup="menu"
+              aria-expanded={sectionKindMenuOpen}
+              className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left transition hover:bg-white/[0.08] hover:text-white ${
+                sectionKindMenuOpen ? 'bg-white/[0.08] text-white' : ''
+              }`}
+              onClick={() => setSectionKindMenuOpen((v) => !v)}
+            >
+              <Pencil className="h-3.5 w-3.5 shrink-0 text-sky-300" />
+              <span className="flex-1">{tr('Изменить тип', 'Change type')}</span>
+              <ChevronRight className="h-3.5 w-3.5 shrink-0 text-white/40" />
+            </button>
+
+            {sectionKindMenuOpen ? (
+              <div
+                className={`absolute top-0 z-[231] ${
+                  sectionMenu.x + 212 + 188 + 8 > window.innerWidth ? 'right-full pr-1' : 'left-full pl-1'
+                }`}
+              >
+                <div className="w-[188px] rounded-xl border border-white/12 bg-[#101521] p-1.5 shadow-[0_18px_44px_rgba(0,0,0,0.78)] backdrop-blur-xl">
+                  {(Object.keys(SECTION_STYLE) as TrackSectionKind[]).map((kind) => {
+                    const st = SECTION_STYLE[kind]
+                    const current = kind === menuSection.kind
+                    return (
+                      <button
+                        key={kind}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={current}
+                        className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${
+                          current ? 'bg-white/[0.08] text-white' : 'text-white/80 hover:bg-white/[0.08] hover:text-white'
+                        }`}
+                        onClick={() => changeSectionKindAt(sectionMenu.index, kind)}
+                      >
+                        <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: st.color }} />
+                        <span className="min-w-0 flex-1 truncate">{tr(st.labelRu, st.labelEn)}</span>
+                        {current ? <Check className="h-3.5 w-3.5 shrink-0 text-sky-300" /> : null}
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+            ) : null}
+          </div>
+
+          <div className="my-1 h-px bg-white/[0.07]" />
+
+          <button
+            type="button"
+            role="menuitem"
+            className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-rose-300 transition hover:bg-rose-500/15 hover:text-rose-200"
+            onClick={() => deleteSectionAt(sectionMenu.index)}
+          >
+            <Trash2 className="h-3.5 w-3.5 shrink-0" />
+            <span className="flex-1">{tr('Удалить', 'Delete')}</span>
+          </button>
+        </div>
+      ) : null}
     </div>
   )
 }

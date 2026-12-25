@@ -23,6 +23,7 @@ export type TraktorLayerColors = {
 }
 
 export type TraktorWaveformMode = 'detail' | 'overview' | 'mini'
+export type WaveformColorTheme = 'rgb' | 'mono'
 
 function clamp255(v: number): number {
   return v <= 0 ? 0 : v >= 255 ? 255 : Math.round(v)
@@ -233,6 +234,8 @@ export function drawTraktorWaveform(
   startBinFloat: number,
   endBinFloat: number,
   mode: TraktorWaveformMode,
+  colorTheme: WaveformColorTheme = 'rgb',
+  surfaceTheme: 'dark' | 'light' = 'dark',
 ): void {
   const totalBins = Math.floor(bins.length / 3)
   if (totalBins <= 0 || width <= 0 || halfH <= 0) return
@@ -244,9 +247,9 @@ export function drawTraktorWaveform(
   const midPy = centerY * dpr - topPy
   const halfHPx = halfH * dpr
 
-  const bgR = 6
-  const bgG = 8
-  const bgB = mode === 'mini' ? 13 : 12
+  const bgR = surfaceTheme === 'light' ? 244 : 6
+  const bgG = surfaceTheme === 'light' ? 247 : 8
+  const bgB = surfaceTheme === 'light' ? 251 : mode === 'mini' ? 13 : 12
 
   const img = ctx.createImageData(pw, bandH)
   const data = img.data
@@ -303,14 +306,28 @@ export function drawTraktorWaveform(
     const hMid = waveEnvelopeHalf(0, peakM, 0, halfHPx)
     const hHigh = waveEnvelopeHalf(0, 0, peakH, halfHPx)
 
-    const colors = traktorSpectrumColors(avgL, avgM, avgH, medians)
+    const colors: TraktorLayerColors =
+      colorTheme === 'mono'
+        ? surfaceTheme === 'light'
+          ? {
+              outer: [29, 78, 216],
+              mid: [2, 132, 199],
+              core: [56, 189, 248],
+            }
+          : {
+              outer: [26, 86, 178],
+              mid: [56, 189, 248],
+              core: [186, 230, 253],
+            }
+        : traktorSpectrumColors(avgL, avgM, avgH, medians)
     const energyPeak = Math.max(peakL, peakM, peakH, 1)
     const energyAvg = Math.max(avgL, avgM, avgH)
     const avgRatio = clamp01(energyAvg / energyPeak)
     const transient = clamp01((energyPeak - energyAvg) / 72 + (peakH / 127) * 0.25)
 
-    // Признак доминирования баса на внешней кромке
-    const lowDominatesOuter = hLow > Math.max(hMid, hHigh) * 0.92 && avgL > 12
+    // Признак доминирования баса на внешней кромке (только в RGB-режиме)
+    const lowDominatesOuter =
+      colorTheme === 'rgb' && hLow > Math.max(hMid, hHigh) * 0.92 && avgL > 12
 
     const binKey = Math.floor(f0)
     const binKey2 = Math.floor(f0 * 2)

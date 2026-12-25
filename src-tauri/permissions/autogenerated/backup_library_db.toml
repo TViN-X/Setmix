@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-backup-library-db"
+description = "Enables the backup_library_db command without any pre-configured scope."
+commands.allow = ["backup_library_db"]
+
+[[permission]]
+identifier = "deny-backup-library-db"
+description = "Denies the backup_library_db command without any pre-configured scope."
+commands.deny = ["backup_library_db"]

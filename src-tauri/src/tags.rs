@@ -247,8 +247,45 @@ fn set_file_tags_inner(path: &str, tags: &FileTagsUpdate) -> Result<(), String> 
   };
   let backup_path = unique_path(parent.join(backup_name));
 
-  if let Err(e) = fs::rename(&input_path, &backup_path) {
+  let mut last_rename_err = None;
+  for attempt in 0..8 {
+    match fs::rename(&input_path, &backup_path) {
+      Ok(()) => {
+        last_rename_err = None;
+        break;
+      }
+      Err(e) => {
+        let is_sharing_violation = e.raw_os_error() == Some(32) || e.raw_os_error() == Some(5);
+        last_rename_err = Some(e);
+        if is_sharing_violation && attempt < 7 {
+          std::thread::sleep(std::time::Duration::from_millis(120));
+          continue;
+        }
+        break;
+      }
+    }
+  }
+  if let Some(e) = last_rename_err {
     remove_file_quiet(&tmp_path);
+    // Если Windows не даёт переименовать файл (os error 32 — файл открыт на чтение в другом приложении),
+    // пробуем записать теги напрямую на месте; если файл заблокирован эксклюзивно — отдаём понятное сообщение.
+    let in_place = (|| -> Result<(), String> {
+      let mut tagged = read_from_path(&input_path)
+        .map_err(|err| format!("{err}"))?;
+      write_tag(&mut tagged, &tags, ext.eq_ignore_ascii_case("wav"))?;
+      tagged
+        .save_to_path(&input_path, WriteOptions::default())
+        .map_err(|err| format!("{err}"))
+    })();
+    if in_place.is_ok() {
+      return Ok(());
+    }
+    if e.raw_os_error() == Some(32) {
+      return Err(
+        "Файл открыт в другой программе (например, в другом DJ-плеере) — закройте его для записи тегов"
+          .to_string(),
+      );
+    }
     return Err(format!("Не удалось подготовить замену файла: {e}"));
   }
 

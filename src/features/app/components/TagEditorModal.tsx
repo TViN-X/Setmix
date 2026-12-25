@@ -56,7 +56,7 @@ export function TagEditorModal({
 
   return (
     <div
-      className="fixed inset-0 z-[240] grid place-items-center bg-black/65 backdrop-blur-sm"
+      className="fixed inset-0 z-[240] grid place-items-center bg-black/75 backdrop-blur-md"
       role="dialog"
       aria-modal
       onMouseDown={() => {
@@ -64,7 +64,7 @@ export function TagEditorModal({
       }}
     >
       <div
-        className="max-h-[94vh] w-[min(600px,94vw)] overflow-y-auto rounded-2xl border border-white/[0.12] bg-[#0d111a]/96 p-5 shadow-[0_24px_64px_rgba(0,0,0,0.75)] backdrop-blur-xl"
+        className="max-h-[94vh] w-[min(600px,94vw)] overflow-y-auto rounded-2xl border border-white/[0.12] bg-[#0d111a]/[0.97] p-5 shadow-[0_24px_64px_rgba(0,0,0,0.75)] backdrop-blur-xl"
         onMouseDown={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-4">

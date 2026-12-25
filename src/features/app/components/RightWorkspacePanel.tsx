@@ -375,7 +375,7 @@ export function RightWorkspacePanel({
 
       {needsAnalysisOpen ? (
         <div
-          className="fixed inset-0 z-[245] grid place-items-center bg-black/55 backdrop-blur-sm"
+          className="fixed inset-0 z-[245] grid place-items-center bg-black/75 backdrop-blur-md"
           role="dialog"
           aria-modal
           onMouseDown={() => setNeedsAnalysisOpen(false)}

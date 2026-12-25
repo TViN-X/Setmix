@@ -22,7 +22,7 @@ export function AnalysisOverlay({
 }: AnalysisOverlayProps) {
   const { tr } = useI18n()
   return (
-    <div className="fixed inset-0 z-[235] grid place-items-center bg-black/55 backdrop-blur-sm" role="dialog" aria-modal>
+    <div className="fixed inset-0 z-[235] grid place-items-center bg-black/75 backdrop-blur-md" role="dialog" aria-modal>
       <div
         className="w-[min(560px,94vw)] rounded-2xl border border-[rgb(var(--accent))]/35 bg-[linear-gradient(160deg,rgba(10,14,25,0.96),rgba(14,20,33,0.92))] p-5 shadow-[0_20px_60px_rgba(2,6,23,0.55)]"
         onMouseDown={(e) => e.stopPropagation()}

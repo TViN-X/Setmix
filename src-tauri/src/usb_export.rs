@@ -1540,6 +1540,7 @@ mod tests {
       waveform: base64::engine::general_purpose::STANDARD.encode(flat),
       bins_per_second: 150,
       features: None,
+      sections: Vec::new(),
     };
     let engine = engine_analysis(&analysis, 44100).expect("analysis");
     assert_eq!(engine.sample_count, 88_200);

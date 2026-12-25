@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod analysis;
+mod club_structure;
 mod convert;
 mod covers;
 mod denon_net;
@@ -54,6 +55,8 @@ fn main() {
       playlists::save_playlist,
       playlists::delete_playlist,
       playlists::clear_library,
+      playlists::backup_library_db,
+      playlists::restore_library_db,
       playlists::list_playlist_folders,
       playlists::save_playlist_folders,
       playlists::grant_playlist_assets,

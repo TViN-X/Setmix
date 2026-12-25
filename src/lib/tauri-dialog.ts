@@ -1,4 +1,4 @@
-import { open } from '@tauri-apps/plugin-dialog'
+import { open, save } from '@tauri-apps/plugin-dialog'
 import { trStatic } from './locale'
 
 export async function pickAudioFiles() {
@@ -33,5 +33,21 @@ export async function pickOutputFolder() {
   if (selected == null) return null
   if (Array.isArray(selected)) return selected[0] ?? null
   return selected
+}
+
+export async function pickBackupSavePath(defaultFileName: string) {
+  const selected = await save({
+    defaultPath: defaultFileName,
+    filters: [{ name: trStatic('Резервная копия Setmix', 'Setmix backup'), extensions: ['zip'] }],
+  })
+  return typeof selected === 'string' && selected.trim() ? selected : null
+}
+
+export async function pickBackupOpenPath() {
+  const selected = await open({
+    multiple: false,
+    filters: [{ name: trStatic('Резервная копия Setmix', 'Setmix backup'), extensions: ['zip'] }],
+  })
+  return typeof selected === 'string' && selected.trim() ? selected : null
 }
 

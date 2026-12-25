@@ -1,4 +1,5 @@
 import { memo, useEffect, useMemo, useRef } from 'react'
+import { useAppearance } from '../../lib/appearance'
 import { computeWaveMedians, drawTraktorWaveform } from '../app/wave-colors'
 
 /**
@@ -7,6 +8,7 @@ import { computeWaveMedians, drawTraktorWaveform } from '../app/wave-colors'
  * `bins` — null, пока анализ трека ещё не сохранён.
  */
 export const TrackMiniWave = memo(function TrackMiniWave({ bins, title }: { bins: Uint8Array | null; title?: string }) {
+  const { waveformTheme, resolvedTheme } = useAppearance()
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const medians = useMemo(() => (bins ? computeWaveMedians(bins) : ([1, 1, 1] as [number, number, number])), [bins])
 
@@ -21,13 +23,13 @@ export const TrackMiniWave = memo(function TrackMiniWave({ bins, title }: { bins
     const ctx = canvas.getContext('2d')
     if (!ctx) return
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-    ctx.fillStyle = '#06080d'
+    ctx.fillStyle = resolvedTheme === 'light' ? '#f4f7fb' : '#06080d'
     ctx.fillRect(0, 0, W, H)
     if (!bins || bins.length < 3) return
     const totalBins = Math.floor(bins.length / 3)
     if (totalBins <= 0) return
-    drawTraktorWaveform(ctx, bins, medians, W, H / 2, H / 2 - 2, 0, totalBins, 'mini')
-  }, [bins, medians])
+    drawTraktorWaveform(ctx, bins, medians, W, H / 2, H / 2 - 2, 0, totalBins, 'mini', waveformTheme, resolvedTheme)
+  }, [bins, medians, waveformTheme, resolvedTheme])
 
   return (
     <div className="flex min-w-0 items-center justify-center" title={title}>

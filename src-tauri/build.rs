@@ -31,6 +31,8 @@ fn main() {
         "save_playlist",
         "delete_playlist",
         "clear_library",
+        "backup_library_db",
+        "restore_library_db",
         "list_playlist_folders",
         "save_playlist_folders",
         "grant_playlist_assets",

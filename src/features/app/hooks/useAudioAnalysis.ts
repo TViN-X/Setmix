@@ -110,15 +110,22 @@ async function analyzeSingleTrack(params: {
   let tagWarning: string | null = null
   try {
     const existing = await getFileTags(inputPath)
-    if (!isCancelled() && ((finalBpm && finalBpm.trim() !== '') || (finalKey && finalKey.trim() !== ''))) {
+    const nextBpm = (finalBpm ?? existing.bpm ?? '').trim()
+    const nextKey = (finalKey ?? existing.initialKey ?? '').trim()
+    const prevBpm = (existing.bpm ?? '').trim()
+    const prevKey = (existing.initialKey ?? '').trim()
+    const tagsChanged =
+      (nextBpm !== '' && nextBpm !== prevBpm) ||
+      (nextKey !== '' && nextKey.toUpperCase() !== prevKey.toUpperCase())
+    if (!isCancelled() && tagsChanged) {
       await setFileTags(inputPath, {
         title: existing.title ?? null,
         artist: existing.artist ?? null,
         album: existing.album ?? null,
         genre: existing.genre ?? null,
         rating: existing.rating ?? null,
-        bpm: finalBpm ?? existing.bpm ?? null,
-        initialKey: finalKey ?? existing.initialKey ?? null,
+        bpm: nextBpm || null,
+        initialKey: nextKey || null,
       })
     }
   } catch (tagErr) {

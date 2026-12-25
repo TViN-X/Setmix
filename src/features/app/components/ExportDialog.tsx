@@ -513,14 +513,14 @@ export function ExportDialog({
 
   return (
     <div
-      className="fixed inset-0 z-[242] grid place-items-center bg-black/65 backdrop-blur-sm"
+      className="fixed inset-0 z-[242] grid place-items-center bg-black/75 backdrop-blur-md"
       role="dialog"
       aria-modal
       aria-label={tr('Экспорт треков', 'Export tracks')}
       onMouseDown={() => { if (!running) onClose() }}
     >
       <div
-        className="max-h-[92vh] w-[min(720px,95vw)] overflow-y-auto rounded-2xl border border-white/[0.12] bg-[#0d111a]/96 p-5 shadow-[0_24px_64px_rgba(0,0,0,0.75)] backdrop-blur-xl"
+        className="max-h-[92vh] w-[min(720px,95vw)] overflow-y-auto rounded-2xl border border-white/[0.12] bg-[#0d111a]/[0.97] p-5 shadow-[0_24px_64px_rgba(0,0,0,0.75)] backdrop-blur-xl"
         onMouseDown={(e) => e.stopPropagation()}
       >
         <div className="text-base font-semibold text-white">{tr('Экспорт сетов', 'Export sets')}</div>

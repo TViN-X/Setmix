@@ -25,6 +25,10 @@ export function usePlayer(jobs: Job[]) {
     playingJobRef.current = playingJob
   }, [playingJob])
   const [isAudioPaused, setIsAudioPaused] = useState(false)
+  const isAudioPausedRef = useRef(isAudioPaused)
+  useEffect(() => {
+    isAudioPausedRef.current = isAudioPaused
+  }, [isAudioPaused])
   const [audioCurrentTime, setAudioCurrentTime] = useState(0)
   const [audioDuration, setAudioDuration] = useState(0)
   const [volume, setVolume] = useState(() => readSavedPlayerVolume())
@@ -35,8 +39,25 @@ export function usePlayer(jobs: Job[]) {
   const lastRecoveryAtRef = useRef(0)
   const activeBlobUrlRef = useRef<string | null>(null)
   const activeBlobPathRef = useRef<string | null>(null)
+  const loadedTrackKeyRef = useRef<string | null>(null)
+  const pendingBlobHandoffRef = useRef<{ pathKey: string; blobUrl: string } | null>(null)
   const auditionToJobRef = useRef<Job | null>(null)
   const [auditioningPairId, setAuditioningPairId] = useState<string | null>(null)
+
+  /** Полностью сбрасывает текущий буфер <audio> и освобождает Blob URL из памяти. */
+  const unloadAudioElement = useCallback((el: HTMLAudioElement | null) => {
+    loadedTrackKeyRef.current = null
+    if (activeBlobUrlRef.current) {
+      URL.revokeObjectURL(activeBlobUrlRef.current)
+      activeBlobUrlRef.current = null
+    }
+    activeBlobPathRef.current = null
+    if (el) {
+      el.pause()
+      el.removeAttribute('src')
+      el.load()
+    }
+  }, [])
 
   const playerSrcUrl = useMemo(
     () => (playingJob ? convertFileSrc(playingJob.inputPath) : ''),
@@ -56,38 +77,50 @@ export function usePlayer(jobs: Job[]) {
   }, [jobs, playingJob])
 
   useEffect(() => {
-    if (!playingJob || !audioRef.current) return
     const el = audioRef.current
+    if (!playingJob || !el) return
     const assetUrl = convertFileSrc(playingJob.inputPath)
     const pathKey = normalizePathKey(playingJob.inputPath)
     const controller = new AbortController()
     let cancelled = false
 
-    const revokePrevBlob = () => {
-      if (activeBlobUrlRef.current) {
-        URL.revokeObjectURL(activeBlobUrlRef.current)
-        activeBlobUrlRef.current = null
+    const startWithUrl = (src: string, isBlob: boolean) => {
+      if (cancelled) return
+      loadedTrackKeyRef.current = pathKey
+      if (isBlob) {
+        activeBlobUrlRef.current = src
+        activeBlobPathRef.current = pathKey
       }
-      activeBlobPathRef.current = null
-    }
-
-    const startWithUrl = (src: string) => {
       el.src = src
       queueMicrotask(() => {
         setAudioCurrentTime(0)
         setAudioDuration(playingJob.inputDurationSeconds ?? 0)
       })
-      el.play().catch((err) => {
-        // При быстрой смене треков браузер иногда прерывает play вызовом pause.
-        if (err instanceof DOMException && err.name === 'AbortError') return
-        if (err instanceof Error && err.name === 'AbortError') return
-        console.error('[player] play failed', err, src, playingJob.inputPath)
-        setPlayingJob(null)
-      })
-      queueMicrotask(() => setIsAudioPaused(false))
+      if (!isAudioPausedRef.current) {
+        el.play().catch((err) => {
+          // При быстрой смене треков браузер иногда прерывает play вызовом pause.
+          if (err instanceof DOMException && err.name === 'AbortError') return
+          if (err instanceof Error && err.name === 'AbortError') return
+          console.error('[player] play failed', err, src, playingJob.inputPath)
+          setPlayingJob(null)
+        })
+      }
     }
 
-    revokePrevBlob()
+    // Немедленно выгружаем предыдущий трек из памяти и сбрасываем буфер <audio>,
+    // чтобы старый трек не мог начать играть, пока загружается новый Blob.
+    unloadAudioElement(el)
+
+    // Если редактор сетки передал готовый Blob URL — запускаем мгновенно без повторного fetch.
+    const handoff = pendingBlobHandoffRef.current
+    if (handoff && handoff.pathKey === pathKey) {
+      pendingBlobHandoffRef.current = null
+      startWithUrl(handoff.blobUrl, true)
+      return () => {
+        cancelled = true
+        controller.abort()
+      }
+    }
 
     // Загружаем текущий трек в память (Blob URL), чтобы запись тегов, звёзд или завершение анализа
     // не обрывали и не заикали воспроизведение при замене файла на диске.
@@ -99,21 +132,19 @@ export function usePlayer(jobs: Job[]) {
       .then((blob) => {
         if (cancelled) return
         const blobUrl = URL.createObjectURL(blob)
-        activeBlobUrlRef.current = blobUrl
-        activeBlobPathRef.current = pathKey
-        startWithUrl(blobUrl)
+        startWithUrl(blobUrl, true)
       })
       .catch((err) => {
         if (cancelled || (err instanceof DOMException && err.name === 'AbortError')) return
         // Фоллбек на прямой поток, если не удалось закэшировать файл в памяти.
-        startWithUrl(assetUrl)
+        startWithUrl(assetUrl, false)
       })
 
     return () => {
       cancelled = true
       controller.abort()
     }
-  }, [playingJob])
+  }, [playingJob, unloadAudioElement])
 
   useEffect(() => {
     const el = audioRef.current
@@ -193,17 +224,13 @@ export function usePlayer(jobs: Job[]) {
 
   useEffect(() => {
     if (!playingJob) {
-      const el = audioRef.current
-      if (el) {
-        el.pause()
-        el.removeAttribute('src')
-        queueMicrotask(() => {
-          setAudioCurrentTime(0)
-          setAudioDuration(0)
-        })
-      }
+      unloadAudioElement(audioRef.current)
+      queueMicrotask(() => {
+        setAudioCurrentTime(0)
+        setAudioDuration(0)
+      })
     }
-  }, [playingJob])
+  }, [playingJob, unloadAudioElement])
 
   useEffect(() => {
     const el = audioRef.current
@@ -302,8 +329,13 @@ export function usePlayer(jobs: Job[]) {
   useEffect(() => {
     const el = audioRef.current
     if (!el || !playingJob) return
-    if (isAudioPaused) el.pause()
-    else el.play().catch(() => {})
+    if (isAudioPaused) {
+      el.pause()
+      return
+    }
+    // Не вызываем play(), пока новый трек не подменил источник (иначе может пискнуть старый буфер).
+    if (loadedTrackKeyRef.current !== normalizePathKey(playingJob.inputPath)) return
+    el.play().catch(() => {})
   }, [isAudioPaused, playingJob])
 
   useEffect(() => {
@@ -356,16 +388,17 @@ export function usePlayer(jobs: Job[]) {
     }
   }, [playingJob, isAudioPaused, playPrevTrack, playNextTrack])
 
-  /** Полная остановка: глушим звук и сбрасываем текущий трек. */
+  /** Полная остановка: глушим звук, сбрасываем буфер <audio> и освобождаем Blob URL. */
   const stopPlayback = useCallback(() => {
+    isAudioPausedRef.current = true
     setIsAudioPaused(true)
     setPlayingJob(null)
-    const el = audioRef.current
-    if (el) {
-      el.pause()
-      el.removeAttribute('src')
-    }
-  }, [])
+    auditionToJobRef.current = null
+    pendingSeekTailRef.current = false
+    pendingResumeRef.current = null
+    setAuditioningPairId(null)
+    unloadAudioElement(audioRef.current)
+  }, [unloadAudioElement])
 
   const seek = useCallback(
     (t: number) => {
@@ -403,8 +436,13 @@ export function usePlayer(jobs: Job[]) {
   }, [])
 
   /** Восстанавливает воспроизведение трека с конкретной позиции (например, при закрытии редактора сетки). */
-  const resumeJobAt = useCallback((job: Job, timeMs: number, playing: boolean) => {
+  const resumeJobAt = useCallback((job: Job, timeMs: number, playing: boolean, blobUrl?: string | null) => {
     pendingResumeRef.current = { time: Math.max(0, timeMs / 1000), resume: playing }
+    if (blobUrl) {
+      pendingBlobHandoffRef.current = { pathKey: normalizePathKey(job.inputPath), blobUrl }
+    } else {
+      pendingBlobHandoffRef.current = null
+    }
     setPlayingJob(job)
     setIsAudioPaused(!playing)
   }, [])

@@ -14,7 +14,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::UNIX_EPOCH;
 use tauri::{AppHandle, Emitter, Manager};
 
-pub const ANALYSIS_VERSION: u32 = 3;
+pub const ANALYSIS_VERSION: u32 = 5;
 const ANALYSIS_SAMPLE_RATE: u32 = 22050;
 const BINS_PER_SECOND: u32 = 150;
 const MAX_DURATION_SECS: f64 = 1800.0;
@@ -128,6 +128,18 @@ pub struct TrackFeatures {
   pub outro_bars: Option<f32>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackSection {
+  /// "intro" | "breakdown" | "buildup" | "drop" | "groove" | "outro"
+  pub kind: String,
+  pub start_ms: f64,
+  pub end_ms: f64,
+  pub start_bar: usize,
+  pub bars: usize,
+  pub energy: f32,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TrackAnalysis {
@@ -148,6 +160,8 @@ pub struct TrackAnalysis {
   pub bins_per_second: u32,
   #[serde(default)]
   pub features: Option<TrackFeatures>,
+  #[serde(default)]
+  pub sections: Vec<TrackSection>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2205,8 +2219,31 @@ pub fn analyze_samples_with_options(
   let lufs_integrated = compute_lufs_integrated(samples, sr);
   let tempo_confidence = ((tempo.beat_contrast - 1.0) / 3.0).clamp(0.0, 1.0) as f32;
   let timbre_vector = compute_timbre_vector(samples, sr);
-  let (intro_bars, outro_bars) =
+  let duration_ms = samples.len() as f64 / f64::from(sr.max(1)) * 1000.0;
+  let sections = crate::club_structure::detect_club_sections(
+    samples,
+    sr,
+    &tempo.sub_env,
+    &tempo.mid_env,
+    &tempo.high_env,
+    &tempo.full_env,
+    tempo.frame_rate,
+    tempo.bpm,
+    first_beat_ms,
+    duration_ms,
+  );
+  let (raw_intro_bars, raw_outro_bars) =
     compute_mixable_bars(&tempo.mid_env, tempo.frame_rate, tempo.bpm, first_beat_ms);
+  let intro_bars = sections
+    .first()
+    .filter(|s| s.kind == "intro")
+    .map(|s| s.bars as f32)
+    .or(raw_intro_bars);
+  let outro_bars = sections
+    .last()
+    .filter(|s| s.kind == "outro")
+    .map(|s| s.bars as f32)
+    .or(raw_outro_bars);
   let features = TrackFeatures {
     energy_body,
     energy_intro,
@@ -2232,7 +2269,7 @@ pub fn analyze_samples_with_options(
     version: ANALYSIS_VERSION,
     file_size,
     modified_ms,
-    duration_ms: samples.len() as f64 / f64::from(sr.max(1)) * 1000.0,
+    duration_ms,
     sample_rate: sr,
     sample_count,
     bpm: (tempo.bpm * 100.0).round() / 100.0,
@@ -2242,6 +2279,7 @@ pub fn analyze_samples_with_options(
     waveform,
     bins_per_second: BINS_PER_SECOND,
     features: Some(features),
+    sections,
   }
 }
 
@@ -2847,4 +2885,175 @@ mod tests {
       a.bpm
     );
   }
+
+  #[test]
+  fn detects_intro_drop_breakdown_outro_structure() {
+    let sr = 22050u32;
+    let frame_rate = 100.0;
+    let bpm = 120.0; // 1 bar = 2.0 s = 200 frames
+    let total_bars = 56usize;
+    let frames_per_bar = 200usize;
+    let total_frames = total_bars * frames_per_bar;
+    let total_samples = total_bars * 2 * sr as usize;
+    let mut samples = vec![0.0f32; total_samples];
+    let mut sub_env = vec![0.0f64; total_frames];
+    let mut mid_env = vec![0.0f64; total_frames];
+    let mut high_env = vec![0.0f64; total_frames];
+    let mut full_env = vec![0.0f64; total_frames];
+
+    for bar in 0..total_bars {
+      // 0..8: intro
+      // 8..24: instrumental drop (strong sub + noise percussion)
+      // 24..32: breakdown (low sub)
+      // 32..48: vocal chorus (strong tonal 700Hz + 1400Hz harmonic formants with 4Hz syllabic modulation + kick)
+      // 48..56: DJ club outro (kick still going at 0.85, but mids/vocals stripped to 0.25!)
+      let (s, m, h, is_vocal) = match bar {
+        0..=7 => (0.15, 0.25, 0.35, false),
+        8..=23 => (1.00, 0.85, 0.90, false),
+        24..=31 => (0.12, 0.78, 0.55, false),
+        32..=47 => (0.85, 0.96, 0.70, true),
+        _ => (0.85, 0.25, 0.35, false),
+      };
+      for f in (bar * frames_per_bar)..((bar + 1) * frames_per_bar) {
+        sub_env[f] = s;
+        mid_env[f] = m;
+        high_env[f] = h;
+        full_env[f] = (s + m + h) / 3.0;
+      }
+      let s0 = bar * 2 * sr as usize;
+      let s1 = (bar + 1) * 2 * sr as usize;
+      for i in s0..s1 {
+        let t = i as f32 / sr as f32;
+        let kick = (2.0 * std::f32::consts::PI * 65.0 * t).sin() * (s as f32) * 0.5;
+        let vocal = if is_vocal {
+          let syll = 0.5 + 0.5 * (2.0 * std::f32::consts::PI * 4.5 * t).sin();
+          // Естественное вокальное вибрато (~5.2 Гц, ±35 центов = ±2% частоты) + 2 форманты
+          let vib_phase = (2.0 * std::f32::consts::PI * 5.2 * t).sin();
+          let p1 = 2.0 * std::f32::consts::PI * 720.0 * t + (720.0 * 0.021 / 5.2) * vib_phase;
+          let p2 = 2.0 * std::f32::consts::PI * 1440.0 * t + (1440.0 * 0.021 / 5.2) * vib_phase;
+          let formants = p1.sin() * 0.6 + p2.sin() * 0.4;
+          formants * syll * 0.7
+        } else {
+          0.0
+        };
+        samples[i] = kick + vocal;
+      }
+    }
+
+    let sections = crate::club_structure::detect_club_sections(
+      &samples,
+      sr,
+      &sub_env,
+      &mid_env,
+      &high_env,
+      &full_env,
+      frame_rate,
+      bpm,
+      0.0,
+      total_bars as f64 * 2000.0,
+    );
+    let kinds: Vec<&str> = sections.iter().map(|s| s.kind.as_str()).collect();
+    assert!(kinds.contains(&"intro"), "missing intro in {kinds:?}");
+    assert!(kinds.contains(&"drop"), "missing drop in {kinds:?}");
+    assert!(kinds.contains(&"breakdown"), "missing breakdown in {kinds:?}");
+    assert!(
+      !kinds.iter().any(|k| matches!(*k, "chorus" | "verse")),
+      "club taxonomy must not contain pop labels, got {kinds:?}"
+    );
+    assert_eq!(
+      kinds.last().copied(),
+      Some("outro"),
+      "expected trailing DJ outro even with continuing kick, got {kinds:?}"
+    );
+    assert!(
+      sections.len() <= 8,
+      "expected clean phrase segmentation without over-chopping, got {} sections: {kinds:?}",
+      sections.len()
+    );
+  }
+
+  #[test]
+  fn monotonous_synth_track_has_intro_outro_no_false_chorus_or_stray_buildup() {
+    let sr = 22050u32;
+    let frame_rate = 100.0;
+    let bpm = 120.0; // 1 bar = 2.0 s
+    let total_bars = 104usize;
+    let frames_per_bar = 200usize;
+    let total_frames = total_bars * frames_per_bar;
+    let total_samples = total_bars * 2 * sr as usize;
+    let mut samples = vec![0.0f32; total_samples];
+    let mut sub_env = vec![0.0f64; total_frames];
+    let mut mid_env = vec![0.0f64; total_frames];
+    let mut high_env = vec![0.0f64; total_frames];
+    let mut full_env = vec![0.0f64; total_frames];
+
+    for bar in 0..total_bars {
+      // Монотонный техно-трек: бочка 0.95 почти с первого до последнего такта,
+      // в середине играет сайдчейн-синт-аккорд (440/554/659/1318 Гц, без вокального вибрато)
+      // и короткая 8-тактовая яма между двумя дропами (bar 56..64).
+      let (s, m, h, has_synth) = match bar {
+        0..=15 => (0.95, 0.72, 0.25, false),
+        16..=55 => (0.98, 0.95, 0.88, true),
+        56..=63 => (0.12, 0.70, 0.82, true),
+        64..=99 => (0.98, 0.96, 0.90, true),
+        _ => (0.10, 0.12, 0.10, false), // лишь 4 такта финального фейда
+      };
+      for f in (bar * frames_per_bar)..((bar + 1) * frames_per_bar) {
+        sub_env[f] = s;
+        mid_env[f] = m;
+        high_env[f] = h;
+        full_env[f] = 0.50 * s + 0.30 * m + 0.20 * h;
+      }
+      let s0 = bar * 2 * sr as usize;
+      let s1 = (bar + 1) * 2 * sr as usize;
+      for i in s0..s1 {
+        let t = i as f32 / sr as f32;
+        let kick = (2.0 * std::f32::consts::PI * 62.0 * t).sin() * (s as f32) * 0.5;
+        let synth = if has_synth {
+          // 4/4 сайдчейн на 2.0 Гц + фиксированные MIDI-ноты без вибрато
+          let sc = 0.35 + 0.65 * (0.5 - 0.5 * (2.0 * std::f32::consts::PI * 2.0 * t).cos());
+          let chord = (2.0 * std::f32::consts::PI * 440.0 * t).sin() * 0.4
+            + (2.0 * std::f32::consts::PI * 554.37 * t).sin() * 0.3
+            + (2.0 * std::f32::consts::PI * 1318.5 * t).sin() * 0.3;
+          chord * sc * 0.6
+        } else {
+          0.0
+        };
+        samples[i] = kick + synth;
+      }
+    }
+
+    let sections = crate::club_structure::detect_club_sections(
+      &samples,
+      sr,
+      &sub_env,
+      &mid_env,
+      &high_env,
+      &full_env,
+      frame_rate,
+      bpm,
+      0.0,
+      total_bars as f64 * 2000.0,
+    );
+    let kinds: Vec<&str> = sections.iter().map(|s| s.kind.as_str()).collect();
+    assert_eq!(sections.first().map(|s| s.kind.as_str()), Some("intro"), "expected intro in {kinds:?}");
+    assert!(sections[0].bars >= 16, "expected >=16b intro on full track, got {}b", sections[0].bars);
+    assert_eq!(sections.last().map(|s| s.kind.as_str()), Some("outro"), "expected outro in {kinds:?}");
+    assert!(
+      sections.last().unwrap().bars >= 12,
+      "expected >=12b outro even on monotonous track, got {}b",
+      sections.last().unwrap().bars
+    );
+    assert!(
+      !kinds.iter().any(|k| matches!(*k, "chorus" | "verse")),
+      "club taxonomy must not contain pop labels, got {kinds:?}"
+    );
+    assert!(
+      !kinds.contains(&"buildup"),
+      "isolated 8-bar dip between two drops must remain breakdown, not stray buildup: {kinds:?}"
+    );
+    assert!(kinds.contains(&"breakdown"), "expected breakdown at bar 56..64 in {kinds:?}");
+  }
+
+
 }

@@ -1,7 +1,9 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 
-export const APP_VERSION = '2.3.0'
+declare const __APP_VERSION__: string
+
+export const APP_VERSION = __APP_VERSION__
 export const GITHUB_RELEASES_URL = 'https://github.com/TViN-X/Setmix/releases'
 
 export interface UpdateInfo {

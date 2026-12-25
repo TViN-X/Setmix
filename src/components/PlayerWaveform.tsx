@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { cn } from '../lib/cn'
 import { formatDuration } from '../lib/format'
+import { useAppearance } from '../lib/appearance'
 import { useI18n } from '../lib/i18n'
 import { yieldToMainThread } from '../lib/yield-main-thread'
 
@@ -80,6 +81,7 @@ type PlayerWaveformProps = {
 
 export function PlayerWaveform({ audioUrl, currentTime, duration, onSeek, className }: PlayerWaveformProps) {
   const { tr } = useI18n()
+  const { resolvedTheme } = useAppearance()
   const wrapRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const [peaks, setPeaks] = useState<Float32Array | null>(null)
@@ -186,16 +188,17 @@ export function PlayerWaveform({ audioUrl, currentTime, duration, onSeek, classN
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
     ctx.clearRect(0, 0, w, h)
 
+    const isLight = resolvedTheme === 'light'
     const progress = duration > 0 ? Math.max(0, Math.min(1, currentTime / duration)) : 0
 
     if (!peaks || decodeError) {
-      ctx.fillStyle = 'rgba(148, 163, 184, 0.22)'
+      ctx.fillStyle = isLight ? 'rgba(100, 116, 139, 0.25)' : 'rgba(148, 163, 184, 0.22)'
       ctx.fillRect(0, h / 2 - 1.5, w, 3)
-      ctx.fillStyle = '#38bdf8'
+      ctx.fillStyle = isLight ? '#0284c7' : '#38bdf8'
       ctx.fillRect(0, h / 2 - 1.5, w * progress, 3)
       if (duration > 0) {
         const px = progress * w
-        ctx.strokeStyle = '#38bdf8'
+        ctx.strokeStyle = isLight ? '#0284c7' : '#38bdf8'
         ctx.lineWidth = 1.5
         ctx.beginPath()
         ctx.moveTo(px, 4)
@@ -212,11 +215,17 @@ export function PlayerWaveform({ audioUrl, currentTime, duration, onSeek, classN
     const midY = h / 2
     const maxAmp = Math.max(4, midY - 2)
 
-    // Градиент проигранной части в стиле тёмной DJ-студии (sky → indigo)
+    // Градиент проигранной части (sky → indigo)
     const playedGrad = ctx.createLinearGradient(0, midY - maxAmp, 0, midY + maxAmp)
-    playedGrad.addColorStop(0, '#38bdf8')
-    playedGrad.addColorStop(0.5, '#60a5fa')
-    playedGrad.addColorStop(1, '#818cf8')
+    if (isLight) {
+      playedGrad.addColorStop(0, '#0284c7')
+      playedGrad.addColorStop(0.5, '#2563eb')
+      playedGrad.addColorStop(1, '#4f46e5')
+    } else {
+      playedGrad.addColorStop(0, '#38bdf8')
+      playedGrad.addColorStop(0.5, '#60a5fa')
+      playedGrad.addColorStop(1, '#818cf8')
+    }
 
     const totalPeaks = peaks.length
     for (let i = 0; i < drawBars; i++) {
@@ -242,8 +251,12 @@ export function PlayerWaveform({ audioUrl, currentTime, duration, onSeek, classN
       ctx.fillStyle = isPast
         ? playedGrad
         : isHover
-          ? 'rgba(56, 189, 248, 0.36)'
-          : 'rgba(148, 163, 184, 0.28)'
+          ? isLight
+            ? 'rgba(2, 132, 199, 0.36)'
+            : 'rgba(56, 189, 248, 0.36)'
+          : isLight
+            ? 'rgba(100, 116, 139, 0.34)'
+            : 'rgba(148, 163, 184, 0.28)'
 
       const y = midY - amp
       const bh = amp * 2
@@ -259,7 +272,7 @@ export function PlayerWaveform({ audioUrl, currentTime, duration, onSeek, classN
     // Hover preview hairline
     if (hoverRel != null && duration > 0) {
       const hx = hoverRel * w
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.32)'
+      ctx.strokeStyle = isLight ? 'rgba(15, 23, 42, 0.35)' : 'rgba(255, 255, 255, 0.32)'
       ctx.lineWidth = 1
       ctx.beginPath()
       ctx.moveTo(hx, 3)
@@ -270,14 +283,14 @@ export function PlayerWaveform({ audioUrl, currentTime, duration, onSeek, classN
     // Playhead hairline
     if (duration > 0) {
       const px = progress * w
-      ctx.strokeStyle = '#38bdf8'
+      ctx.strokeStyle = isLight ? '#0284c7' : '#38bdf8'
       ctx.lineWidth = 1.5
       ctx.beginPath()
       ctx.moveTo(px, 2)
       ctx.lineTo(px, h - 2)
       ctx.stroke()
     }
-  }, [peaks, decodeError, currentTime, duration, layout.w, layout.h, hoverRel])
+  }, [peaks, decodeError, currentTime, duration, layout.w, layout.h, hoverRel, resolvedTheme])
 
   useEffect(() => {
     draw()

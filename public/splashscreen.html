@@ -187,7 +187,7 @@
     </div>
     <div class="title">Setmix</div>
     <div class="tagline">dj set &amp; converter tool</div>
-    <div class="version">v2.3.5</div>
+    <div class="version" id="splash-version">v2.3.7</div>
   </div>
 
   <div class="bottom">
@@ -262,6 +262,12 @@
     }
 
     function subscribeToSetupEvents(tauri, invokeFn) {
+      if (tauri.app && typeof tauri.app.getVersion === 'function') {
+        tauri.app.getVersion().then(function(ver) {
+          var el = document.getElementById('splash-version');
+          if (el && ver) el.textContent = 'v' + ver;
+        }).catch(function() {});
+      }
       // Сообщаем Rust, что подписка готова — только после этого он шлёт прогресс.
       Promise.all([
         tauri.event.listen('ffmpeg://setup-progress', function(event) {

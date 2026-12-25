@@ -20,6 +20,35 @@ export interface TrackFeatures {
   outroBars?: number | null
 }
 
+export type TrackSectionKind =
+  | 'intro'
+  | 'breakdown'
+  | 'buildup'
+  | 'drop'
+  | 'groove'
+  | 'outro'
+
+export interface TrackSection {
+  kind: TrackSectionKind
+  startMs: number
+  endMs: number
+  startBar: number
+  bars: number
+  energy: number
+}
+
+export const SECTION_STYLE: Record<
+  TrackSectionKind,
+  { color: string; shortRu: string; shortEn: string; labelRu: string; labelEn: string }
+> = {
+  intro: { color: '#38bdf8', shortRu: 'Интро', shortEn: 'Intro', labelRu: 'Интро', labelEn: 'Intro' },
+  buildup: { color: '#f59e0b', shortRu: 'Разгон', shortEn: 'Build', labelRu: 'Разгон', labelEn: 'Buildup' },
+  drop: { color: '#818cf8', shortRu: 'Дроп', shortEn: 'Drop', labelRu: 'Дроп', labelEn: 'Drop' },
+  groove: { color: '#14b8a6', shortRu: 'Грув', shortEn: 'Groove', labelRu: 'Грув', labelEn: 'Groove' },
+  breakdown: { color: '#d4a359', shortRu: 'Яма', shortEn: 'Down', labelRu: 'Яма', labelEn: 'Down' },
+  outro: { color: '#22c55e', shortRu: 'Аутро', shortEn: 'Outro', labelRu: 'Аутро', labelEn: 'Outro' },
+}
+
 export interface TrackAnalysis {
   path: string
   version: number
@@ -36,6 +65,7 @@ export interface TrackAnalysis {
   waveform: string
   binsPerSecond: number
   features?: TrackFeatures | null
+  sections?: TrackSection[]
 }
 
 export async function getTrackAnalysis(path: string): Promise<TrackAnalysis | null> {

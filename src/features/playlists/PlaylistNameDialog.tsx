@@ -67,7 +67,7 @@ export function PlaylistNameDialog({
 
   return (
     <div
-      className="fixed inset-0 z-[247] grid place-items-center bg-black/65 backdrop-blur-sm"
+      className="fixed inset-0 z-[247] grid place-items-center bg-black/75 backdrop-blur-md"
       role="dialog"
       aria-modal
       aria-label={title}
@@ -82,7 +82,7 @@ export function PlaylistNameDialog({
       }}
     >
       <div
-        className="setmix-pop-in w-[min(480px,92vw)] rounded-2xl border border-white/[0.12] bg-[#0d111a]/96 p-5 shadow-[0_24px_64px_rgba(0,0,0,0.75)] backdrop-blur-xl"
+        className="setmix-pop-in w-[min(480px,92vw)] rounded-2xl border border-white/[0.12] bg-[#0d111a]/[0.97] p-5 shadow-[0_24px_64px_rgba(0,0,0,0.75)] backdrop-blur-xl"
         onMouseDown={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-3">

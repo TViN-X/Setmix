@@ -9,6 +9,7 @@ import {
   Folder,
   FolderOpen,
   FolderPlus,
+  Library,
   ListMusic,
   PanelLeftClose,
   PanelLeftOpen,
@@ -23,9 +24,9 @@ import type { Playlist, PlaylistFolder } from './playlists'
 
 const SIDEBAR_WIDTH_KEY = 'setmix:library-sidebar-width:v1'
 const SIDEBAR_COLLAPSED_KEY = 'setmix:library-sidebar-collapsed:v1'
-const MIN_SIDEBAR_W = 200
-const MAX_SIDEBAR_W = 380
-const DEFAULT_SIDEBAR_W = 248
+const MIN_SIDEBAR_W = 280
+const MAX_SIDEBAR_W = 420
+const DEFAULT_SIDEBAR_W = 280
 
 function readSidebarWidth(): number {
   try {
@@ -51,6 +52,7 @@ function readSidebarCollapsed(): boolean {
 type ContextMenuState =
   | { kind: 'folder'; id: string; x: number; y: number }
   | { kind: 'playlist'; id: string; x: number; y: number }
+  | { kind: 'empty'; x: number; y: number }
 
 type DragPayload =
   | { kind: 'folder'; id: string }
@@ -70,7 +72,8 @@ type LibrarySidebarProps = {
   osDragOverPlaylistId?: string | null
   isAnalyzing?: boolean
   onAnalyzeLibrary?: () => void
-  onClearLibrary?: () => Promise<void>
+  onAnalyzeFolder?: (folder: PlaylistFolder) => void
+  onAnalyzePlaylist?: (playlist: Playlist) => void
   onSelectDraft: () => void
   onSelectFolder: (folder: PlaylistFolder) => void
   onOpenPlaylist: (playlist: Playlist) => void
@@ -100,7 +103,8 @@ export function LibrarySidebar({
   osDragOverPlaylistId = null,
   isAnalyzing = false,
   onAnalyzeLibrary,
-  onClearLibrary,
+  onAnalyzeFolder,
+  onAnalyzePlaylist,
   onSelectDraft,
   onSelectFolder,
   onOpenPlaylist,
@@ -132,7 +136,6 @@ export function LibrarySidebar({
   const [pendingDelete, setPendingDelete] = useState<
     | { kind: 'playlist'; playlist: Playlist }
     | { kind: 'folder'; folder: PlaylistFolder }
-    | { kind: 'clear-all' }
     | null
   >(null)
   const [deletingConfirmed, setDeletingConfirmed] = useState(false)
@@ -205,14 +208,12 @@ export function LibrarySidebar({
         await onDeletePlaylist(pendingDelete.playlist)
       } else if (pendingDelete.kind === 'folder') {
         await onDeleteFolder(pendingDelete.folder.id)
-      } else if (pendingDelete.kind === 'clear-all' && onClearLibrary) {
-        await onClearLibrary()
       }
       setPendingDelete(null)
     } finally {
       setDeletingConfirmed(false)
     }
-  }, [pendingDelete, deletingConfirmed, onDeletePlaylist, onDeleteFolder, onClearLibrary])
+  }, [pendingDelete, deletingConfirmed, onDeletePlaylist, onDeleteFolder])
 
   // Карты для быстрого рендера дерева
   const foldersByParent = useMemo(() => {
@@ -369,22 +370,31 @@ export function LibrarySidebar({
           e.stopPropagation()
           setContextMenu({ kind: 'playlist', id: playlist.id, x: e.clientX, y: e.clientY })
         }}
-        style={{ paddingLeft: `${10 + depth * 14}px` }}
+        style={{ paddingLeft: `${8 + depth * 12}px` }}
         className={cn(
-          'group flex h-8 cursor-pointer items-center gap-1.5 rounded-lg pr-1.5 text-[12px] transition-colors',
+          'group relative flex h-9 cursor-pointer items-center gap-2 rounded-xl pr-2 text-[12px] transition-all duration-150',
           isActive
-            ? 'bg-sky-500/15 text-white ring-1 ring-sky-400/35'
+            ? 'bg-sky-500/12 text-white ring-1 ring-sky-400/30 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]'
             : 'text-white/75 hover:bg-white/[0.06] hover:text-white',
           isTrackDropTarget && 'bg-emerald-500/20 text-white ring-2 ring-emerald-400/80',
         )}
         title={`${playlist.name} (${playlist.tracks.length})`}
       >
-        <ListMusic
+        {isActive ? (
+          <span className="h-4 w-[3px] shrink-0 rounded-full bg-sky-400" aria-hidden />
+        ) : null}
+        <span
           className={cn(
-            'h-3.5 w-3.5 shrink-0',
-            isTrackDropTarget ? 'text-emerald-300' : isActive ? 'text-sky-300' : 'text-white/40 group-hover:text-white/70',
+            'grid h-6 w-6 shrink-0 place-items-center rounded-lg transition-colors',
+            isTrackDropTarget
+              ? 'bg-emerald-500/20 text-emerald-300'
+              : isActive
+                ? 'bg-sky-500/20 text-sky-300'
+                : 'bg-white/[0.04] text-white/45 group-hover:bg-white/[0.08] group-hover:text-white/80',
           )}
-        />
+        >
+          <ListMusic className="h-3.5 w-3.5" />
+        </span>
         {isEditing ? (
           <input
             ref={editInputRef}
@@ -396,18 +406,18 @@ export function LibrarySidebar({
               if (e.key === 'Escape') setEditing(null)
             }}
             onBlur={() => void submitRename()}
-            className="h-6 min-w-0 flex-1 rounded border border-sky-400/60 bg-black/60 px-1.5 text-[12px] text-white outline-none"
+            className="h-6 min-w-0 flex-1 rounded-md border border-sky-400/60 bg-black/60 px-1.5 text-[12px] text-white outline-none"
           />
         ) : (
           <>
-            <span className="min-w-0 flex-1 truncate">{playlist.name}</span>
+            <span className={cn('min-w-0 flex-1 truncate', isActive ? 'font-semibold' : 'font-medium')}>{playlist.name}</span>
             {isActive && activePlaylistDirty ? (
               <span
                 className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-400 shadow-[0_0_6px_rgba(251,191,36,0.8)]"
                 title={tr('Есть несохранённые изменения', 'Has unsaved changes')}
               />
             ) : null}
-            <span className="shrink-0 font-mono text-[10px] text-white/35 tabular-nums group-hover:hidden">
+            <span className="shrink-0 rounded-full bg-white/[0.06] px-1.5 py-0.5 font-mono text-[10px] text-white/50 tabular-nums group-hover:hidden">
               {playlist.tracks.length}
             </span>
             <div className="hidden shrink-0 items-center gap-0.5 group-hover:flex">
@@ -417,7 +427,7 @@ export function LibrarySidebar({
                   e.stopPropagation()
                   setEditing({ kind: 'playlist', id: playlist.id, value: playlist.name })
                 }}
-                className="grid h-5 w-5 place-items-center rounded text-white/50 hover:bg-white/10 hover:text-white"
+                className="grid h-6 w-6 place-items-center rounded-md text-white/50 transition hover:bg-white/10 hover:text-white"
                 title={tr('Переименовать', 'Rename')}
               >
                 <Pencil className="h-3 w-3" />
@@ -428,7 +438,7 @@ export function LibrarySidebar({
                   e.stopPropagation()
                   setPendingDelete({ kind: 'playlist', playlist })
                 }}
-                className="grid h-5 w-5 place-items-center rounded text-white/50 hover:bg-red-500/20 hover:text-red-300"
+                className="grid h-6 w-6 place-items-center rounded-md text-white/50 transition hover:bg-red-500/20 hover:text-red-300"
                 title={tr('Удалить', 'Delete')}
               >
                 <Trash2 className="h-3 w-3" />
@@ -497,6 +507,7 @@ export function LibrarySidebar({
   const renderFolderBranch = (folder: PlaylistFolder, depth: number) => {
     const isExpanded = expandedFolders[folder.id] ?? true
     const childFolders = foldersByParent.get(folder.id) ?? []
+    const hasChildren = childFolders.length > 0
     const isEditing = editing?.kind === 'folder' && editing.id === folder.id
     const isDropOver = dragOverTarget === folder.id || osDragOverFolderId === folder.id
     const isSelected = selectedFolderId === folder.id
@@ -539,32 +550,44 @@ export function LibrarySidebar({
             e.stopPropagation()
             setContextMenu({ kind: 'folder', id: folder.id, x: e.clientX, y: e.clientY })
           }}
-          style={{ paddingLeft: `${6 + depth * 14}px` }}
+          style={{ paddingLeft: `${4 + depth * 4}px` }}
           className={cn(
-            'group flex h-8 cursor-pointer items-center gap-1 rounded-lg pr-1.5 text-[12px] transition-colors',
+            'group relative flex h-9 cursor-pointer items-center gap-1.5 rounded-xl pr-2 text-[12px] transition-all duration-150',
             isSelected
-              ? 'bg-sky-500/15 text-white ring-1 ring-sky-400/35'
+              ? 'bg-sky-500/12 text-white ring-1 ring-sky-400/30 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]'
               : 'text-white/80 hover:bg-white/[0.06] hover:text-white',
             isDropOver && 'bg-sky-500/20 ring-1 ring-sky-400/70',
           )}
         >
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation()
-              toggleFolder(folder.id)
-            }}
-            className="grid h-5 w-5 shrink-0 place-items-center rounded text-white/45 transition hover:bg-white/10 hover:text-white"
-            aria-label={isExpanded ? tr('Свернуть папку', 'Collapse folder') : tr('Развернуть папку', 'Expand folder')}
-            title={isExpanded ? tr('Свернуть', 'Collapse') : tr('Развернуть', 'Expand')}
-          >
-            {isExpanded ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
-          </button>
-          {isExpanded ? (
-            <FolderOpen className="h-3.5 w-3.5 shrink-0 text-amber-300/80" />
+          {isSelected ? (
+            <span className="h-4 w-[3px] shrink-0 rounded-full bg-sky-400" aria-hidden />
+          ) : null}
+          {hasChildren ? (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation()
+                toggleFolder(folder.id)
+              }}
+              className="grid h-5 w-5 shrink-0 place-items-center rounded-md text-white/45 transition hover:bg-white/10 hover:text-white"
+              aria-label={isExpanded ? tr('Свернуть папку', 'Collapse folder') : tr('Развернуть папку', 'Expand folder')}
+              title={isExpanded ? tr('Свернуть', 'Collapse') : tr('Развернуть', 'Expand')}
+            >
+              {isExpanded ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
+            </button>
           ) : (
-            <Folder className="h-3.5 w-3.5 shrink-0 text-amber-300/70" />
+            <span className="h-5 w-5 shrink-0" aria-hidden />
           )}
+          <span
+            className={cn(
+              'grid h-6 w-6 shrink-0 place-items-center rounded-lg transition-colors',
+              isSelected
+                ? 'bg-amber-500/20 text-amber-300'
+                : 'bg-amber-500/10 text-amber-300/80 group-hover:bg-amber-500/15',
+            )}
+          >
+            {hasChildren && isExpanded ? <FolderOpen className="h-3.5 w-3.5" /> : <Folder className="h-3.5 w-3.5" />}
+          </span>
           {isEditing ? (
             <input
               ref={editInputRef}
@@ -576,12 +599,12 @@ export function LibrarySidebar({
                 if (e.key === 'Escape') setEditing(null)
               }}
               onBlur={() => void submitRename()}
-              className="h-6 min-w-0 flex-1 rounded border border-sky-400/60 bg-black/60 px-1.5 text-[12px] text-white outline-none"
+              className="h-6 min-w-0 flex-1 rounded-md border border-sky-400/60 bg-black/60 px-1.5 text-[12px] text-white outline-none"
             />
           ) : (
             <>
-              <span className="min-w-0 flex-1 truncate font-medium">{folder.name}</span>
-              <span className="shrink-0 font-mono text-[10px] text-white/30 tabular-nums group-hover:hidden">
+              <span className={cn('min-w-0 flex-1 truncate', isSelected ? 'font-semibold' : 'font-medium')}>{folder.name}</span>
+              <span className="shrink-0 rounded-full bg-white/[0.06] px-1.5 py-0.5 font-mono text-[10px] text-white/45 tabular-nums group-hover:hidden">
                 {folder.tracks?.length ?? 0}
               </span>
               <div className="hidden shrink-0 items-center gap-0.5 group-hover:flex">
@@ -591,7 +614,7 @@ export function LibrarySidebar({
                     e.stopPropagation()
                     startCreateFolder(folder.id)
                   }}
-                  className="grid h-5 w-5 place-items-center rounded text-white/50 hover:bg-white/10 hover:text-white"
+                  className="grid h-6 w-6 place-items-center rounded-md text-white/50 transition hover:bg-white/10 hover:text-white"
                   title={tr('Новая подпапка', 'New subfolder')}
                 >
                   <FolderPlus className="h-3 w-3" />
@@ -602,7 +625,7 @@ export function LibrarySidebar({
                     e.stopPropagation()
                     setEditing({ kind: 'folder', id: folder.id, value: folder.name })
                   }}
-                  className="grid h-5 w-5 place-items-center rounded text-white/50 hover:bg-white/10 hover:text-white"
+                  className="grid h-6 w-6 place-items-center rounded-md text-white/50 transition hover:bg-white/10 hover:text-white"
                   title={tr('Переименовать', 'Rename')}
                 >
                   <Pencil className="h-3 w-3" />
@@ -613,7 +636,7 @@ export function LibrarySidebar({
                     e.stopPropagation()
                     setPendingDelete({ kind: 'folder', folder })
                   }}
-                  className="grid h-5 w-5 place-items-center rounded text-white/50 hover:bg-red-500/20 hover:text-red-300"
+                  className="grid h-6 w-6 place-items-center rounded-md text-white/50 transition hover:bg-red-500/20 hover:text-red-300"
                   title={tr('Удалить папку', 'Delete folder')}
                 >
                   <Trash2 className="h-3 w-3" />
@@ -622,8 +645,8 @@ export function LibrarySidebar({
             </>
           )}
         </div>
-        {isExpanded ? (
-          <div className="space-y-0.5">
+        {isExpanded && (childFolders.length > 0 || creatingFolderParent === folder.id) ? (
+          <div className="ml-4 mt-0.5 space-y-0.5 border-l border-white/[0.08] pl-1.5">
             {renderNewFolderInput(folder.id, depth + 1)}
             {childFolders.map((cf) => renderFolderBranch(cf, depth + 1))}
           </div>
@@ -639,28 +662,28 @@ export function LibrarySidebar({
       <aside
         data-library-sidebar="true"
         className={cn(
-          'flex w-[44px] shrink-0 flex-col items-center gap-2 rounded-xl border bg-[#0b0f17] py-2.5 transition-colors',
+          'flex w-[50px] shrink-0 flex-col items-center gap-2 rounded-2xl border bg-[#0b0f17] py-2.5 shadow-[0_10px_30px_rgba(2,6,23,0.18)] transition-colors',
           osDragOver ? 'border-sky-400 bg-sky-500/10 ring-1 ring-sky-400/50' : 'border-white/[0.08]',
         )}
       >
         <button
           type="button"
           onClick={() => setCollapsed(false)}
-          className="grid h-8 w-8 place-items-center rounded-lg text-white/65 transition hover:bg-white/10 hover:text-white"
+          className="grid h-9 w-9 place-items-center rounded-xl text-white/65 transition hover:bg-white/10 hover:text-white"
           title={tr('Развернуть библиотеку', 'Expand library')}
           aria-label={tr('Развернуть библиотеку', 'Expand library')}
         >
           <PanelLeftOpen className="h-4 w-4" />
         </button>
-        <div className="h-px w-5 bg-white/[0.08]" />
+        <div className="h-px w-6 bg-white/[0.08]" />
         <button
           type="button"
           data-playlist-drop-id="__draft__"
           onClick={onSelectDraft}
           className={cn(
-            'grid h-8 w-8 place-items-center rounded-lg transition',
+            'relative grid h-9 w-9 place-items-center rounded-xl transition',
             activePlaylistId === null && selectedFolderId === null
-              ? 'bg-sky-500/20 text-sky-300 ring-1 ring-sky-400/35'
+              ? 'bg-sky-500/15 text-sky-300 ring-1 ring-sky-400/35'
               : 'text-white/55 hover:bg-white/10 hover:text-white',
             trackDragOverPlaylistId === '__draft__' && 'bg-emerald-500/25 text-emerald-200 ring-2 ring-emerald-400/80',
           )}
@@ -668,11 +691,14 @@ export function LibrarySidebar({
           aria-label={tr('Черновик', 'Draft')}
         >
           <FileText className="h-4 w-4" />
+          {draftTrackCount > 0 ? (
+            <span className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-sky-400" />
+          ) : null}
         </button>
         <button
           type="button"
           onClick={() => setCollapsed(false)}
-          className="grid h-8 w-8 place-items-center rounded-lg text-white/55 transition hover:bg-white/10 hover:text-white"
+          className="grid h-9 w-9 place-items-center rounded-xl text-white/55 transition hover:bg-white/10 hover:text-white"
           title={tr(`Мои сеты (${playlists.length})`, `My Sets (${playlists.length})`)}
           aria-label={tr('Мои сеты', 'My Sets')}
         >
@@ -683,7 +709,7 @@ export function LibrarySidebar({
             type="button"
             disabled={isAnalyzing}
             onClick={onAnalyzeLibrary}
-            className="grid h-8 w-8 place-items-center rounded-lg text-indigo-300/80 transition hover:bg-indigo-500/15 hover:text-indigo-200 disabled:opacity-40"
+            className="grid h-9 w-9 place-items-center rounded-xl text-indigo-300/85 transition hover:bg-indigo-500/15 hover:text-indigo-200 disabled:opacity-40"
             title={tr('Анализ всей библиотеки', 'Analyze the entire library')}
             aria-label={tr('Анализ всей библиотеки', 'Analyze the entire library')}
           >
@@ -696,7 +722,7 @@ export function LibrarySidebar({
             setCollapsed(false)
             startCreateFolder(null)
           }}
-          className="mt-auto grid h-8 w-8 place-items-center rounded-lg text-white/50 transition hover:bg-white/10 hover:text-white"
+          className="mt-auto grid h-9 w-9 place-items-center rounded-xl text-white/50 transition hover:bg-white/10 hover:text-white"
           title={tr('Новая папка', 'New folder')}
           aria-label={tr('Новая папка', 'New folder')}
         >
@@ -711,32 +737,25 @@ export function LibrarySidebar({
       data-library-sidebar="true"
       style={{ width }}
       className={cn(
-        'relative flex min-h-0 shrink-0 flex-col rounded-xl border bg-[#0b0f17] transition-colors',
+        'relative flex min-h-0 min-w-[280px] shrink-0 flex-col overflow-hidden rounded-2xl border bg-[#0b0f17] shadow-[0_10px_30px_rgba(2,6,23,0.18)] transition-colors',
         osDragOver ? 'border-sky-400/80 ring-1 ring-sky-400/40' : 'border-white/[0.08]',
       )}
     >
       {/* Заголовок панели */}
       <div className="flex shrink-0 items-center justify-between gap-2 border-b border-white/[0.07] px-3 py-2.5">
-        <span className="text-[11px] font-semibold uppercase tracking-wider text-white/60">
-          {tr('Библиотека', 'Library')}
-        </span>
-        <div className="flex items-center gap-0.5">
-          {onAnalyzeLibrary ? (
-            <button
-              type="button"
-              disabled={isAnalyzing}
-              onClick={onAnalyzeLibrary}
-              className="grid h-6 w-6 place-items-center rounded-md text-indigo-300/80 transition hover:bg-indigo-500/15 hover:text-indigo-200 disabled:opacity-40"
-              title={tr('Анализ всей библиотеки', 'Analyze the entire library')}
-              aria-label={tr('Анализ всей библиотеки', 'Analyze the entire library')}
-            >
-              <Sparkles className="h-3.5 w-3.5" />
-            </button>
-          ) : null}
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="grid h-6 w-6 shrink-0 place-items-center rounded-lg bg-sky-500/15 text-sky-300 ring-1 ring-sky-400/25">
+            <Library className="h-3.5 w-3.5" />
+          </span>
+          <span className="truncate text-[11px] font-bold uppercase tracking-[0.08em] text-white/80">
+            {tr('Библиотека', 'Library')}
+          </span>
+        </div>
+        <div className="flex shrink-0 items-center gap-0.5">
           <button
             type="button"
             onClick={() => startCreateFolder(null)}
-            className="grid h-6 w-6 place-items-center rounded-md text-white/55 transition hover:bg-white/10 hover:text-white"
+            className="grid h-7 w-7 place-items-center rounded-lg text-white/55 transition hover:bg-white/10 hover:text-white"
             title={tr('Новая папка', 'New folder')}
             aria-label={tr('Новая папка', 'New folder')}
           >
@@ -745,7 +764,7 @@ export function LibrarySidebar({
           <button
             type="button"
             onClick={() => (onCreateEmptyPlaylist ? startCreateEmptyPlaylist(null) : onNewPlaylist())}
-            className="grid h-6 w-6 place-items-center rounded-md text-white/55 transition hover:bg-white/10 hover:text-white"
+            className="grid h-7 w-7 place-items-center rounded-lg text-white/55 transition hover:bg-white/10 hover:text-white"
             title={onCreateEmptyPlaylist ? tr('Новый пустой сет', 'New empty set') : tr('Создать сет из текущих треков', 'Create a set from the current tracks')}
             aria-label={tr('Создать сет', 'Create set')}
           >
@@ -754,7 +773,7 @@ export function LibrarySidebar({
           <button
             type="button"
             onClick={toggleExpandAll}
-            className="grid h-6 w-6 place-items-center rounded-md text-white/55 transition hover:bg-white/10 hover:text-white"
+            className="grid h-7 w-7 place-items-center rounded-lg text-white/55 transition hover:bg-white/10 hover:text-white"
             title={isAllExpanded ? tr('Свернуть все', 'Collapse all') : tr('Развернуть все', 'Expand all')}
             aria-label={isAllExpanded ? tr('Свернуть все', 'Collapse all') : tr('Развернуть все', 'Expand all')}
           >
@@ -763,71 +782,73 @@ export function LibrarySidebar({
           <button
             type="button"
             onClick={() => setCollapsed(true)}
-            className="grid h-6 w-6 place-items-center rounded-md text-white/55 transition hover:bg-white/10 hover:text-white"
+            className="grid h-7 w-7 place-items-center rounded-lg text-white/55 transition hover:bg-white/10 hover:text-white"
             title={tr('Свернуть библиотеку', 'Collapse library')}
             aria-label={tr('Свернуть библиотеку', 'Collapse library')}
           >
             <PanelLeftClose className="h-3.5 w-3.5" />
           </button>
-          {onClearLibrary && (playlists.length > 0 || folders.length > 0) ? (
-            <button
-              type="button"
-              disabled={busy || isAnalyzing}
-              onClick={() => setPendingDelete({ kind: 'clear-all' })}
-              className="grid h-6 w-6 place-items-center rounded-md text-white/45 transition hover:bg-red-500/15 hover:text-red-300 disabled:opacity-40"
-              title={tr('Очистить библиотеку и базу', 'Clear library and database')}
-              aria-label={tr('Очистить библиотеку и базу', 'Clear library and database')}
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-            </button>
-          ) : null}
         </div>
       </div>
 
       {/* Дерево */}
-      <div className="min-h-0 flex-1 space-y-1 overflow-y-auto px-2 py-2">
+      <div
+        className="min-h-0 flex-1 space-y-3 overflow-y-auto px-2.5 py-2.5"
+        onContextMenu={(e) => {
+          e.preventDefault()
+          setContextMenu({ kind: 'empty', x: e.clientX, y: e.clientY })
+        }}
+      >
         {/* Черновик (корзина подготовки) */}
         <button
           type="button"
           data-playlist-drop-id="__draft__"
           onClick={onSelectDraft}
           className={cn(
-            'flex h-8 w-full items-center gap-2 rounded-lg px-2.5 text-left text-[12px] font-medium transition-colors',
+            'flex h-10 w-full items-center gap-2.5 rounded-xl px-2.5 text-left text-[12px] font-medium transition-all duration-150',
             activePlaylistId === null && selectedFolderId === null
-              ? 'bg-sky-500/15 text-white ring-1 ring-sky-400/35'
-              : 'text-white/75 hover:bg-white/[0.06] hover:text-white',
+              ? 'bg-gradient-to-r from-sky-500/15 to-indigo-500/10 text-white ring-1 ring-sky-400/35 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]'
+              : 'bg-white/[0.03] text-white/75 ring-1 ring-white/[0.06] hover:bg-white/[0.06] hover:text-white',
             trackDragOverPlaylistId === '__draft__' && 'bg-emerald-500/20 text-white ring-2 ring-emerald-400/80',
           )}
         >
-          <FileText
+          {activePlaylistId === null && selectedFolderId === null ? (
+            <span className="h-4 w-[3px] shrink-0 rounded-full bg-sky-400" aria-hidden />
+          ) : null}
+          <span
             className={cn(
-              'h-3.5 w-3.5 shrink-0',
+              'grid h-6 w-6 shrink-0 place-items-center rounded-lg transition-colors',
               trackDragOverPlaylistId === '__draft__'
-                ? 'text-emerald-300'
+                ? 'bg-emerald-500/20 text-emerald-300'
                 : activePlaylistId === null && selectedFolderId === null
-                  ? 'text-sky-300'
-                  : 'text-white/45',
+                  ? 'bg-sky-500/20 text-sky-300'
+                  : 'bg-white/[0.06] text-white/50',
             )}
-          />
-          <span className="min-w-0 flex-1 truncate">{tr('Черновик', 'Draft')}</span>
+          >
+            <FileText className="h-3.5 w-3.5" />
+          </span>
+          <span className="min-w-0 flex-1 truncate font-semibold">{tr('Черновик', 'Draft')}</span>
           {draftTrackCount > 0 ? (
-            <span className="rounded bg-white/[0.1] px-1.5 py-0.5 font-mono text-[10px] text-white/80 tabular-nums">
+            <span className="rounded-full bg-white/[0.1] px-2 py-0.5 font-mono text-[10px] font-semibold text-white/85 tabular-nums">
               {draftTrackCount}
             </span>
           ) : null}
         </button>
 
         {/* Корень «Плейлисты» */}
-        <div className="pt-1">
+        <div className="rounded-xl border border-white/[0.07] bg-white/[0.02] p-1.5">
           <div
             onClick={() => setRootExpanded((v) => !v)}
-            className="group flex h-7 cursor-pointer items-center gap-1 rounded-lg px-1.5 text-[11px] font-semibold uppercase tracking-wider text-white/45 transition-colors hover:text-white/75"
+            className="group flex h-8 cursor-pointer items-center gap-2 rounded-lg px-2 text-[12px] font-semibold tracking-normal text-white/80 transition-colors hover:bg-white/[0.05] hover:text-white"
           >
-            <span className="grid h-4 w-4 shrink-0 place-items-center">
-              {rootExpanded ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
+            <span className="grid h-4 w-4 shrink-0 place-items-center text-white/50">
+              {rootExpanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
             </span>
+            <ListMusic className="h-4 w-4 shrink-0 text-sky-300" />
             <span className="flex-1 truncate">{tr('Плейлисты', 'Playlists')}</span>
-            <span className="font-mono text-[10px] text-white/30 tabular-nums">{playlists.length}</span>
+            <span className="rounded-full bg-white/[0.06] px-2 py-0.5 font-mono text-[11px] font-medium text-white/55 tabular-nums">
+              {playlists.length}
+            </span>
             <button
               type="button"
               onClick={(e) => {
@@ -835,19 +856,19 @@ export function LibrarySidebar({
                 if (onCreateEmptyPlaylist) startCreateEmptyPlaylist(null)
                 else onNewPlaylist()
               }}
-              className="grid h-5 w-5 place-items-center rounded text-white/40 opacity-0 transition hover:bg-white/10 hover:text-white group-hover:opacity-100"
+              className="grid h-6 w-6 place-items-center rounded-md text-white/50 opacity-0 transition hover:bg-white/10 hover:text-white group-hover:opacity-100"
               title={tr('Новый плейлист', 'New playlist')}
             >
-              <Plus className="h-3 w-3" />
+              <Plus className="h-3.5 w-3.5" />
             </button>
           </div>
 
           {rootExpanded ? (
-            <div className="mt-0.5 space-y-0.5">
+            <div className="mt-1.5 space-y-1">
               {renderNewPlaylistInput(null, 0)}
               {playlists.map((p) => renderPlaylistRow(p, 0))}
               {playlists.length === 0 && creatingPlaylistParent === undefined ? (
-                <div className="px-3 py-2 text-[11px] text-white/30">
+                <div className="rounded-xl border border-dashed border-white/[0.1] bg-white/[0.02] px-3 py-3 text-center text-[11px] text-white/40">
                   {tr('Нет сохранённых плейлистов', 'No saved playlists')}
                 </div>
               ) : null}
@@ -856,7 +877,7 @@ export function LibrarySidebar({
         </div>
 
         {/* Корень «Папки» */}
-        <div className="pt-2">
+        <div className="rounded-xl border border-white/[0.07] bg-white/[0.02] p-1.5">
           <div
             onDragOver={(e) => {
               if (!draggingRef.current) return
@@ -869,34 +890,37 @@ export function LibrarySidebar({
             onDrop={(e) => void handleTreeDrop(e, null)}
             onClick={() => setFoldersExpanded((v) => !v)}
             className={cn(
-              'group flex h-7 cursor-pointer items-center gap-1 rounded-lg px-1.5 text-[11px] font-semibold uppercase tracking-wider text-white/45 transition-colors hover:text-white/75',
+              'group flex h-8 cursor-pointer items-center gap-2 rounded-lg px-2 text-[12px] font-semibold tracking-normal text-white/80 transition-colors hover:bg-white/[0.05] hover:text-white',
               dragOverTarget === '__root__' && 'bg-sky-500/15 text-sky-200 ring-1 ring-sky-400/60',
             )}
           >
-            <span className="grid h-4 w-4 shrink-0 place-items-center">
-              {foldersExpanded ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
+            <span className="grid h-4 w-4 shrink-0 place-items-center text-white/50">
+              {foldersExpanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
             </span>
+            <Folder className="h-4 w-4 shrink-0 text-amber-300" />
             <span className="flex-1 truncate">{tr('Папки', 'Folders')}</span>
-            <span className="font-mono text-[10px] text-white/30 tabular-nums">{folders.length}</span>
+            <span className="rounded-full bg-white/[0.06] px-2 py-0.5 font-mono text-[11px] font-medium text-white/55 tabular-nums">
+              {folders.length}
+            </span>
             <button
               type="button"
               onClick={(e) => {
                 e.stopPropagation()
                 startCreateFolder(null)
               }}
-              className="grid h-5 w-5 place-items-center rounded text-white/40 opacity-0 transition hover:bg-white/10 hover:text-white group-hover:opacity-100"
+              className="grid h-6 w-6 place-items-center rounded-md text-white/50 opacity-0 transition hover:bg-white/10 hover:text-white group-hover:opacity-100"
               title={tr('Новая папка', 'New folder')}
             >
-              <FolderPlus className="h-3 w-3" />
+              <FolderPlus className="h-3.5 w-3.5" />
             </button>
           </div>
 
           {foldersExpanded ? (
-            <div className="mt-0.5 space-y-0.5">
+            <div className="mt-1.5 space-y-1">
               {renderNewFolderInput(null, 0)}
               {rootFolders.map((f) => renderFolderBranch(f, 0))}
               {rootFolders.length === 0 && creatingFolderParent === undefined ? (
-                <div className="px-3 py-2 text-[11px] text-white/30">
+                <div className="rounded-xl border border-dashed border-white/[0.1] bg-white/[0.02] px-3 py-3 text-center text-[11px] text-white/40">
                   {tr('Перетащите папку с ПК', 'Drop a folder from PC')}
                 </div>
               ) : null}
@@ -907,12 +931,12 @@ export function LibrarySidebar({
 
       {/* Кнопка анализа всей библиотеки + подсказка про drag-and-drop */}
       {onAnalyzeLibrary && (playlists.length > 0 || folders.length > 0) ? (
-        <div className="shrink-0 border-t border-white/[0.06] px-2 py-2">
+        <div className="shrink-0 border-t border-white/[0.06] px-2.5 py-2.5">
           <button
             type="button"
             disabled={isAnalyzing}
             onClick={onAnalyzeLibrary}
-            className="flex h-8 w-full items-center justify-center gap-1.5 rounded-lg border border-indigo-400/25 bg-indigo-500/10 px-2.5 text-[11px] font-medium text-indigo-200 transition hover:border-indigo-400/45 hover:bg-indigo-500/20 disabled:cursor-not-allowed disabled:opacity-40"
+            className="flex h-9 w-full items-center justify-center gap-2 rounded-xl border border-indigo-400/30 bg-gradient-to-r from-indigo-500/15 via-sky-500/15 to-indigo-500/15 px-3 text-[11px] font-semibold text-indigo-200 transition hover:border-indigo-400/50 hover:from-indigo-500/25 hover:to-sky-500/25 disabled:cursor-not-allowed disabled:opacity-40"
           >
             <Sparkles className="h-3.5 w-3.5" />
             <span>{isAnalyzing ? tr('Анализ идёт…', 'Analyzing…') : tr('Анализ библиотеки', 'Analyze library')}</span>
@@ -921,10 +945,10 @@ export function LibrarySidebar({
       ) : null}
       <div
         className={cn(
-          'shrink-0 border-t px-3 py-1.5 text-[10px] transition-colors',
+          'shrink-0 border-t px-3 py-2 text-center text-[10px] transition-colors',
           osDragOver
             ? 'border-sky-400/40 bg-sky-500/15 font-medium text-sky-200'
-            : 'border-white/[0.06] text-white/30',
+            : 'border-white/[0.06] text-white/35',
         )}
       >
         {osDragOver ? tr('Отпустите папку, чтобы создать сет', 'Drop the folder to create a set') : tr('Перетащите трек на сет для добавления', 'Drag a track onto a set to add it')}
@@ -942,11 +966,37 @@ export function LibrarySidebar({
       {/* Контекстное меню */}
       {contextMenu ? (
         <div
-          style={{ left: Math.min(contextMenu.x, window.innerWidth - 180), top: Math.min(contextMenu.y, window.innerHeight - 160) }}
+          style={{ left: Math.min(contextMenu.x, window.innerWidth - 196), top: Math.min(contextMenu.y, window.innerHeight - 230) }}
           onMouseDown={(e) => e.stopPropagation()}
-          className="fixed z-[300] w-44 rounded-xl border border-white/12 bg-[#111622] p-1 text-xs text-white/85 shadow-[0_16px_40px_rgba(0,0,0,0.65)] backdrop-blur-md"
+          className="fixed z-[300] w-48 rounded-xl border border-white/12 bg-[#111622] p-1 text-xs text-white/85 shadow-[0_16px_40px_rgba(0,0,0,0.65)] backdrop-blur-md"
         >
-          {contextMenu.kind === 'folder' ? (
+          {contextMenu.kind === 'empty' ? (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setContextMenu(null)
+                  startCreateFolder(null)
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-white/10"
+              >
+                <FolderPlus className="h-3.5 w-3.5 text-amber-300" />
+                {tr('Новая папка', 'New folder')}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setContextMenu(null)
+                  if (onCreateEmptyPlaylist) startCreateEmptyPlaylist(null)
+                  else onNewPlaylist()
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-white/10"
+              >
+                <ListMusic className="h-3.5 w-3.5 text-sky-300" />
+                {onCreateEmptyPlaylist ? tr('Новый плейлист', 'New playlist') : tr('Создать сет', 'Create set')}
+              </button>
+            </>
+          ) : contextMenu.kind === 'folder' ? (
             (() => {
               const folder = folders.find((f) => f.id === contextMenu.id)
               if (!folder) return null
@@ -987,6 +1037,20 @@ export function LibrarySidebar({
                     <Pencil className="h-3.5 w-3.5 text-white/60" />
                     {tr('Переименовать', 'Rename')}
                   </button>
+                  {onAnalyzeFolder ? (
+                    <button
+                      type="button"
+                      disabled={isAnalyzing}
+                      onClick={() => {
+                        setContextMenu(null)
+                        onAnalyzeFolder(folder)
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-white/10 disabled:opacity-40"
+                    >
+                      <Sparkles className="h-3.5 w-3.5 text-indigo-300" />
+                      {tr('Анализировать папку', 'Analyze folder')}
+                    </button>
+                  ) : null}
                   <div className="my-1 h-px bg-white/[0.08]" />
                   <button
                     type="button"
@@ -1041,6 +1105,20 @@ export function LibrarySidebar({
                     <Copy className="h-3.5 w-3.5 text-white/60" />
                     {tr('Дублировать', 'Duplicate')}
                   </button>
+                  {onAnalyzePlaylist ? (
+                    <button
+                      type="button"
+                      disabled={isAnalyzing}
+                      onClick={() => {
+                        setContextMenu(null)
+                        onAnalyzePlaylist(pl)
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-white/10 disabled:opacity-40"
+                    >
+                      <Sparkles className="h-3.5 w-3.5 text-indigo-300" />
+                      {tr('Анализировать плейлист', 'Analyze playlist')}
+                    </button>
+                  ) : null}
                   <div className="my-1 h-px bg-white/[0.08]" />
                   <button
                     type="button"
@@ -1063,7 +1141,7 @@ export function LibrarySidebar({
       {/* Модальное окно подтверждения удаления */}
       {pendingDelete ? (
         <div
-          className="fixed inset-0 z-[310] grid place-items-center bg-black/65 backdrop-blur-sm"
+          className="fixed inset-0 z-[310] grid place-items-center bg-black/75 backdrop-blur-md"
           role="dialog"
           aria-modal="true"
           onMouseDown={() => {
@@ -1071,7 +1149,7 @@ export function LibrarySidebar({
           }}
         >
           <div
-            className="w-[min(420px,92vw)] rounded-2xl border border-white/[0.12] bg-[#0d111a]/96 p-5 shadow-[0_24px_64px_rgba(0,0,0,0.75)] backdrop-blur-xl"
+            className="w-[min(420px,92vw)] rounded-2xl border border-white/[0.12] bg-[#0d111a]/[0.97] p-5 shadow-[0_24px_64px_rgba(0,0,0,0.75)] backdrop-blur-xl"
             onMouseDown={(e) => e.stopPropagation()}
           >
             <div className="text-base font-semibold text-white">

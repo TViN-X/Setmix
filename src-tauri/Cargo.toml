@@ -1,6 +1,6 @@
 [package]
 name = "setmix"
-version = "2.3.5"
+version = "2.3.7"
 description = "Setmix — DJ set preparation, beatgrid editor & audio converter"
 authors = ["you"]
 edition = "2021"

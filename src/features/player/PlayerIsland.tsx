@@ -129,8 +129,8 @@ export function PlayerIsland({
             className={cn(
               'grid h-9 w-9 place-items-center rounded-full transition',
               isAudioPaused
-                ? 'bg-sky-500 text-slate-950 shadow-[0_0_12px_rgba(14,165,233,0.3)] hover:bg-sky-400'
-                : 'bg-white text-slate-950 shadow-[0_0_12px_rgba(255,255,255,0.2)] hover:bg-white/90',
+                ? 'bg-sky-500 text-white shadow-[0_0_12px_rgba(14,165,233,0.3)] hover:bg-sky-400 dark:text-slate-950'
+                : 'bg-slate-900 text-white shadow-[0_4px_12px_rgba(15,23,42,0.22)] hover:bg-slate-800 dark:bg-white dark:text-slate-950 dark:shadow-[0_0_12px_rgba(255,255,255,0.2)] dark:hover:bg-white/90',
             )}
             onClick={onTogglePause}
             aria-label={isAudioPaused ? tr('Воспроизвести', 'Play') : tr('Пауза', 'Pause')}
@@ -164,7 +164,7 @@ export function PlayerIsland({
             step={0.01}
             value={volume}
             onChange={(e) => onVolumeChange(Number(e.target.value))}
-            className="h-1 w-[4.5rem] shrink-0 cursor-pointer appearance-none rounded-full bg-white/15 [&::-webkit-slider-thumb]:h-2.5 [&::-webkit-slider-thumb]:w-2.5 [&::-webkit-slider-thumb]:cursor-pointer [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-sky-400"
+            className="h-1 w-[4.5rem] shrink-0 cursor-pointer appearance-none rounded-full bg-slate-300 dark:bg-white/15 [&::-webkit-slider-thumb]:h-2.5 [&::-webkit-slider-thumb]:w-2.5 [&::-webkit-slider-thumb]:cursor-pointer [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-sky-500 dark:[&::-webkit-slider-thumb]:bg-sky-400"
           />
           <button
             type="button"

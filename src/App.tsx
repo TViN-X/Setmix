@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
 import { invoke } from '@tauri-apps/api/core'
-import { CheckCircle2, Download, ExternalLink, FileAudio, RefreshCw, X } from 'lucide-react'
+import { CheckCircle2, Download, ExternalLink, FileAudio, RefreshCw, Settings, X } from 'lucide-react'
+import { SettingsModal } from './features/app/components/SettingsModal'
 import { Button } from './components/ui/button'
 import { AppSelect } from './components/ui/select'
 import { AppProgress } from './components/ui/progress'
@@ -68,7 +69,7 @@ import {
 } from './features/playlists/playlists'
 
 function App() {
-  const { locale, toggleLocale, tr } = useI18n()
+  const { locale, tr } = useI18n()
   const [jobs, setJobs] = useState<Job[]>([])
   const [outputFormat, setOutputFormat] = useState<string>('mp3')
   const [quality, setQuality] = useState<string>(() => maxQualityForFormat('mp3'))
@@ -173,7 +174,13 @@ function App() {
   } = playlistsStore
   const [trackDragOverPlaylistId, setTrackDragOverPlaylistId] = useState<string | null>(null)
   const [newTracksAnalyzePrompt, setNewTracksAnalyzePrompt] = useState<{ jobIds: string[]; count: number } | null>(null)
-  const [libraryAnalyzeModalOpen, setLibraryAnalyzeModalOpen] = useState(false)
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [analyzeScope, setAnalyzeScope] = useState<
+    | { kind: 'all' }
+    | { kind: 'playlist'; playlist: Playlist }
+    | { kind: 'folder'; folder: PlaylistFolder }
+    | null
+  >(null)
   const [bulkGenreJobs, setBulkGenreJobs] = useState<Job[] | null>(null)
   const [bulkGenreValue, setBulkGenreValue] = useState('')
   const [bulkGenreSaving, setBulkGenreSaving] = useState(false)
@@ -349,6 +356,18 @@ function App() {
       setDraftJobs(jobs)
     }
   }, [jobs, activePlaylistId, selectedFolderId])
+
+  // Автосохранение изменений (добавление, удаление, порядок, анализ) в открытой папке.
+  useEffect(() => {
+    if (!selectedFolderId || activePlaylistId !== null || isLoadingPlaylist) return
+    const folder = folders.find((f) => f.id === selectedFolderId)
+    if (!folder) return
+    const nextTracks = jobs.map(playlistTrackFromJob)
+    if (samePlaylistSnapshot(folder.tracks ?? [], nextTracks)) return
+    void updateFolderTracks(selectedFolderId, nextTracks).catch((e) => {
+      console.error('[folders] autosave failed', e)
+    })
+  }, [jobs, selectedFolderId, activePlaylistId, isLoadingPlaylist, folders, updateFolderTracks])
 
   useEffect(() => {
     if (!playlistNotice) return
@@ -1504,13 +1523,12 @@ function App() {
           <button
             type="button"
             onMouseDown={(e) => e.stopPropagation()}
-            onClick={toggleLocale}
-            className="mr-1.5 flex h-7 items-center gap-0.5 rounded-lg border border-white/10 bg-white/[0.04] px-2 font-mono text-[10px] font-semibold tracking-wide text-white/60 transition hover:bg-white/10 hover:text-white"
-            title={tr('Переключить язык интерфейса', 'Switch interface language')}
+            onClick={() => setSettingsOpen(true)}
+            className="mr-1.5 grid h-7 w-7 place-items-center rounded-lg border border-white/10 bg-white/[0.04] text-white/65 transition hover:bg-white/10 hover:text-white"
+            title={tr('Настройки', 'Settings')}
+            aria-label={tr('Настройки', 'Settings')}
           >
-            <span className={locale === 'ru' ? 'text-sky-300' : 'text-white/35'}>RU</span>
-            <span className="text-white/25">/</span>
-            <span className={locale === 'en' ? 'text-sky-300' : 'text-white/35'}>EN</span>
+            <Settings className="h-3.5 w-3.5" />
           </button>
 
           <button
@@ -1553,7 +1571,7 @@ function App() {
                 setBeatGridJobId(null)
                 setBeatGridHandoff({ timeMs: 0, playing: false })
                 if (closingJob && handoff) {
-                  resumeJobAt(closingJob, handoff.timeMs, handoff.playing)
+                  resumeJobAt(closingJob, handoff.timeMs, handoff.playing, handoff.blobUrl)
                 }
               }}
               volume={volume}
@@ -1592,21 +1610,9 @@ function App() {
             osDragOverFolderId={osDragFolderId}
             osDragOverPlaylistId={osDragPlaylistId}
             isAnalyzing={isAnalyzingFiles}
-            onAnalyzeLibrary={() => setLibraryAnalyzeModalOpen(true)}
-            onClearLibrary={async () => {
-              try {
-                await clearLibrary()
-                setActivePlaylistId(null)
-                setSelectedFolderId(null)
-                setActivePlaylistBaseline(null)
-                setJobs([])
-                setCheckedJobIds([])
-                setSelectedJobId(null)
-                setPlaylistNotice({ kind: 'ok', text: tr('Библиотека и база анализа очищены', 'Library and analysis database cleared') })
-              } catch (e) {
-                setPlaylistNotice({ kind: 'error', text: String(e) })
-              }
-            }}
+            onAnalyzeLibrary={() => setAnalyzeScope({ kind: 'all' })}
+            onAnalyzePlaylist={(pl) => setAnalyzeScope({ kind: 'playlist', playlist: pl })}
+            onAnalyzeFolder={(folder) => setAnalyzeScope({ kind: 'folder', folder })}
             onSelectDraft={detachActivePlaylist}
             onSelectFolder={(folder) => void loadFolderIntoTable(folder)}
             onOpenPlaylist={(playlist) => {
@@ -1820,13 +1826,13 @@ function App() {
       />
       {analysisConfirm ? (
         <div
-          className="fixed inset-0 z-[240] grid place-items-center bg-black/65 backdrop-blur-sm"
+          className="fixed inset-0 z-[240] grid place-items-center bg-black/75 backdrop-blur-md"
           role="dialog"
           aria-modal
           onMouseDown={() => setAnalysisConfirm(null)}
         >
           <div
-            className="w-[min(540px,92vw)] rounded-2xl border border-white/[0.12] bg-[#0d111a]/96 p-5 shadow-[0_24px_64px_rgba(0,0,0,0.75)] backdrop-blur-xl"
+            className="w-[min(540px,92vw)] rounded-2xl border border-white/[0.12] bg-[#0d111a]/[0.97] p-5 shadow-[0_24px_64px_rgba(0,0,0,0.75)] backdrop-blur-xl"
             onMouseDown={(e) => e.stopPropagation()}
           >
             <div className="text-base font-semibold">
@@ -1924,13 +1930,13 @@ function App() {
       ) : null}
       {convertDialogOpen ? (
         <div
-          className="fixed inset-0 z-[242] grid place-items-center bg-black/65 backdrop-blur-sm"
+          className="fixed inset-0 z-[242] grid place-items-center bg-black/75 backdrop-blur-md"
           role="dialog"
           aria-modal
           onMouseDown={() => setConvertDialogOpen(false)}
         >
           <div
-            className="w-[min(560px,92vw)] rounded-2xl border border-white/[0.12] bg-[#0d111a]/96 p-5 shadow-[0_24px_64px_rgba(0,0,0,0.75)] backdrop-blur-xl"
+            className="w-[min(560px,92vw)] rounded-2xl border border-white/[0.12] bg-[#0d111a]/[0.97] p-5 shadow-[0_24px_64px_rgba(0,0,0,0.75)] backdrop-blur-xl"
             onMouseDown={(e) => e.stopPropagation()}
           >
             <div className="text-base font-semibold">{tr('Конвертация', 'Convert')}</div>
@@ -2042,8 +2048,8 @@ function App() {
         />
       ) : null}
       {isConverting ? (
-        <div className="fixed inset-0 z-[243] grid place-items-center bg-black/65 backdrop-blur-sm" role="dialog" aria-modal>
-          <div className="w-[min(560px,92vw)] rounded-2xl border border-white/[0.12] bg-[#0d111a]/96 p-5 shadow-[0_24px_64px_rgba(0,0,0,0.75)] backdrop-blur-xl">
+        <div className="fixed inset-0 z-[243] grid place-items-center bg-black/75 backdrop-blur-md" role="dialog" aria-modal>
+          <div className="w-[min(560px,92vw)] rounded-2xl border border-white/[0.12] bg-[#0d111a]/[0.97] p-5 shadow-[0_24px_64px_rgba(0,0,0,0.75)] backdrop-blur-xl">
             <div className="flex items-start justify-between gap-3">
               <div>
                 <div className="text-base font-semibold">{tr('Конвертация', 'Conversion')}</div>
@@ -2153,7 +2159,7 @@ function App() {
           : STATIC_GENRES.slice(0, 60)
         return (
           <div
-            className="fixed inset-0 z-[270] grid place-items-center bg-black/65 backdrop-blur-sm"
+            className="fixed inset-0 z-[270] grid place-items-center bg-black/75 backdrop-blur-md"
             role="dialog"
             aria-modal="true"
             onMouseDown={() => {
@@ -2164,7 +2170,7 @@ function App() {
             }}
           >
             <div
-              className="w-[min(440px,92vw)] rounded-2xl border border-white/[0.12] bg-[#0d111a]/96 p-5 shadow-[0_24px_64px_rgba(0,0,0,0.75)] backdrop-blur-xl"
+              className="w-[min(440px,92vw)] rounded-2xl border border-white/[0.12] bg-[#0d111a]/[0.97] p-5 shadow-[0_24px_64px_rgba(0,0,0,0.75)] backdrop-blur-xl"
               onMouseDown={(e) => e.stopPropagation()}
             >
               <div className="text-base font-semibold text-white">{tr('Изменить стиль (Genre)', 'Change genre')}</div>
@@ -2259,13 +2265,13 @@ function App() {
         const nounLabel = isDraftView ? tr('черновика', 'draft') : tr('плейлиста', 'playlist')
         return (
           <div
-            className="fixed inset-0 z-[275] grid place-items-center bg-black/65 backdrop-blur-sm"
+            className="fixed inset-0 z-[275] grid place-items-center bg-black/75 backdrop-blur-md"
             role="dialog"
             aria-modal="true"
             onMouseDown={() => setPendingTrackRemove(null)}
           >
             <div
-              className="w-[min(430px,92vw)] rounded-2xl border border-white/[0.12] bg-[#0d111a]/96 p-5 shadow-[0_24px_64px_rgba(0,0,0,0.75)] backdrop-blur-xl"
+              className="w-[min(430px,92vw)] rounded-2xl border border-white/[0.12] bg-[#0d111a]/[0.97] p-5 shadow-[0_24px_64px_rgba(0,0,0,0.75)] backdrop-blur-xl"
               onMouseDown={(e) => e.stopPropagation()}
             >
               <div className="text-base font-semibold text-white">
@@ -2316,13 +2322,13 @@ function App() {
       {/* Запрос на анализ новых добавленных треков */}
       {newTracksAnalyzePrompt ? (
         <div
-          className="fixed inset-0 z-[260] grid place-items-center bg-black/65 backdrop-blur-sm"
+          className="fixed inset-0 z-[260] grid place-items-center bg-black/75 backdrop-blur-md"
           role="dialog"
           aria-modal="true"
           onMouseDown={() => setNewTracksAnalyzePrompt(null)}
         >
           <div
-            className="w-[min(430px,92vw)] rounded-2xl border border-white/[0.12] bg-[#0d111a]/96 p-5 shadow-[0_24px_64px_rgba(0,0,0,0.75)] backdrop-blur-xl"
+            className="w-[min(430px,92vw)] rounded-2xl border border-white/[0.12] bg-[#0d111a]/[0.97] p-5 shadow-[0_24px_64px_rgba(0,0,0,0.75)] backdrop-blur-xl"
             onMouseDown={(e) => e.stopPropagation()}
           >
             <div className="text-base font-semibold text-white">{tr('Провести анализ новых треков?', 'Analyze newly added tracks?')}</div>
@@ -2359,8 +2365,8 @@ function App() {
         </div>
       ) : null}
 
-      {/* Модальное окно анализа всей библиотеки */}
-      {libraryAnalyzeModalOpen
+      {/* Модальное окно анализа библиотеки / плейлиста / папки */}
+      {analyzeScope
         ? (() => {
             const normKey = (p: string) => p.replace(/\\/g, '/').toLowerCase()
             const uniqueByPath = new Map<string, { inputPath: string; inputName: string; analyzed: boolean }>()
@@ -2383,18 +2389,55 @@ function App() {
                 existing.analyzed = true
               }
             }
-            for (const pl of playlists) {
-              for (const t of pl.tracks) addUnique(t)
+            if (analyzeScope.kind === 'playlist') {
+              for (const t of analyzeScope.playlist.tracks) addUnique(t)
+            } else if (analyzeScope.kind === 'folder') {
+              const collectFolderIds = (rootId: string): Set<string> => {
+                const ids = new Set<string>([rootId])
+                let added = true
+                while (added) {
+                  added = false
+                  for (const f of folders) {
+                    if (f.parentId && ids.has(f.parentId) && !ids.has(f.id)) {
+                      ids.add(f.id)
+                      added = true
+                    }
+                  }
+                }
+                return ids
+              }
+              const targetIds = collectFolderIds(analyzeScope.folder.id)
+              for (const folder of folders) {
+                if (targetIds.has(folder.id)) {
+                  for (const t of folder.tracks ?? []) addUnique(t)
+                }
+              }
+            } else {
+              for (const pl of playlists) {
+                for (const t of pl.tracks) addUnique(t)
+              }
+              for (const folder of folders) {
+                for (const t of folder.tracks ?? []) addUnique(t)
+              }
+              for (const j of jobs) addUnique(j)
             }
-            for (const folder of folders) {
-              for (const t of folder.tracks ?? []) addUnique(t)
-            }
-            for (const j of jobs) addUnique(j)
             const allItems = Array.from(uniqueByPath.values())
             const missingItems = allItems.filter((it) => !it.analyzed)
+            const scopeTitle =
+              analyzeScope.kind === 'playlist'
+                ? tr(`Анализ плейлиста «${analyzeScope.playlist.name}»`, `Analyze playlist “${analyzeScope.playlist.name}”`)
+                : analyzeScope.kind === 'folder'
+                  ? tr(`Анализ папки «${analyzeScope.folder.name}»`, `Analyze folder “${analyzeScope.folder.name}”`)
+                  : tr('Анализ всей библиотеки', 'Analyze entire library')
+            const scopeLabel =
+              analyzeScope.kind === 'playlist'
+                ? tr('в плейлисте', 'in playlist')
+                : analyzeScope.kind === 'folder'
+                  ? tr('в папке', 'in folder')
+                  : tr('в библиотеке', 'in library')
 
             const runLib = (items: Array<{ inputPath: string; inputName: string }>) => {
-              setLibraryAnalyzeModalOpen(false)
+              setAnalyzeScope(null)
               if (items.length === 0) return
               const updates = new Map<string, { bpm: string | null; key: string | null }>()
               void (async () => {
@@ -2454,18 +2497,18 @@ function App() {
 
             return (
               <div
-                className="fixed inset-0 z-[265] grid place-items-center bg-black/65 backdrop-blur-sm"
+                className="fixed inset-0 z-[265] grid place-items-center bg-black/75 backdrop-blur-md"
                 role="dialog"
                 aria-modal="true"
-                onMouseDown={() => setLibraryAnalyzeModalOpen(false)}
+                onMouseDown={() => setAnalyzeScope(null)}
               >
                 <div
-                  className="w-[min(460px,92vw)] rounded-2xl border border-white/[0.12] bg-[#0d111a]/96 p-5 shadow-[0_24px_64px_rgba(0,0,0,0.75)] backdrop-blur-xl"
+                  className="w-[min(460px,92vw)] rounded-2xl border border-white/[0.12] bg-[#0d111a]/[0.97] p-5 shadow-[0_24px_64px_rgba(0,0,0,0.75)] backdrop-blur-xl"
                   onMouseDown={(e) => e.stopPropagation()}
                 >
-                  <div className="text-base font-semibold text-white">{tr('Анализ всей библиотеки', 'Analyze entire library')}</div>
+                  <div className="text-base font-semibold text-white">{scopeTitle}</div>
                   <div className="mt-2 text-sm leading-relaxed text-white/60">
-                    {tr('Всего уникальных треков в библиотеке:', 'Total unique tracks in library:')}{' '}
+                    {tr(`Всего уникальных треков ${scopeLabel}:`, `Total unique tracks ${scopeLabel}:`)}{' '}
                     <span className="font-mono font-semibold text-white">{allItems.length}</span>.
                     <br />
                     {tr('Без анализа:', 'Not analyzed:')}{' '}
@@ -2482,7 +2525,7 @@ function App() {
                   <div className="mt-4 flex flex-wrap justify-end gap-2">
                     <button
                       type="button"
-                      onClick={() => setLibraryAnalyzeModalOpen(false)}
+                      onClick={() => setAnalyzeScope(null)}
                       className="h-9 rounded-lg border border-white/12 bg-white/[0.04] px-3.5 text-xs font-medium text-white/80 transition hover:bg-white/10 hover:text-white"
                     >
                       {tr('Отмена', 'Cancel')}
@@ -2511,10 +2554,41 @@ function App() {
             )
           })()
         : null}
+      <SettingsModal
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        canClearLibrary={playlists.length > 0 || folders.length > 0}
+        busy={playlistSaveBusy || isLoadingPlaylist || isConverting || isAnalyzingFiles}
+        onDatabaseRestored={async () => {
+          setActivePlaylistId(null)
+          setSelectedFolderId(null)
+          setActivePlaylistBaseline(null)
+          setJobs([])
+          setCheckedJobIds([])
+          setSelectedJobId(null)
+          await refreshPlaylists()
+        }}
+        onClearLibrary={async () => {
+          try {
+            await clearLibrary()
+            setActivePlaylistId(null)
+            setSelectedFolderId(null)
+            setActivePlaylistBaseline(null)
+            setJobs([])
+            setCheckedJobIds([])
+            setSelectedJobId(null)
+            setSettingsOpen(false)
+            setPlaylistNotice({ kind: 'ok', text: tr('Библиотека и база анализа очищены', 'Library and analysis database cleared') })
+          } catch (e) {
+            setPlaylistNotice({ kind: 'error', text: String(e) })
+          }
+        }}
+      />
+
       {/* Модальное окно обновлений с GitHub */}
       {updateModalOpen ? (
         <div
-          className="fixed inset-0 z-[280] grid place-items-center bg-black/65 backdrop-blur-sm"
+          className="fixed inset-0 z-[280] grid place-items-center bg-black/75 backdrop-blur-md"
           role="dialog"
           aria-modal="true"
           onMouseDown={() => {
@@ -2522,7 +2596,7 @@ function App() {
           }}
         >
           <div
-            className="w-[min(480px,92vw)] rounded-2xl border border-white/[0.12] bg-[#0d111a]/96 p-5 shadow-[0_24px_64px_rgba(0,0,0,0.75)] backdrop-blur-xl"
+            className="w-[min(480px,92vw)] rounded-2xl border border-white/[0.12] bg-[#0d111a]/[0.97] p-5 shadow-[0_24px_64px_rgba(0,0,0,0.75)] backdrop-blur-xl"
             onMouseDown={(e) => e.stopPropagation()}
           >
             <div className="flex items-start justify-between gap-3">
