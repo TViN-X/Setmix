@@ -14,7 +14,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::UNIX_EPOCH;
 use tauri::{AppHandle, Emitter, Manager};
 
-pub const ANALYSIS_VERSION: u32 = 5;
+pub const ANALYSIS_VERSION: u32 = 9;
 const ANALYSIS_SAMPLE_RATE: u32 = 22050;
 const BINS_PER_SECOND: u32 = 150;
 const MAX_DURATION_SECS: f64 = 1800.0;
@@ -2940,7 +2940,7 @@ mod tests {
       }
     }
 
-    let sections = crate::club_structure::detect_club_sections(
+    let sections = crate::club_structure::detect_club_sections_dsp(
       &samples,
       sr,
       &sub_env,
@@ -3023,7 +3023,7 @@ mod tests {
       }
     }
 
-    let sections = crate::club_structure::detect_club_sections(
+    let sections = crate::club_structure::detect_club_sections_dsp(
       &samples,
       sr,
       &sub_env,

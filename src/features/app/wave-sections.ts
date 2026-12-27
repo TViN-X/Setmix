@@ -81,8 +81,87 @@ export function changeSectionKind(
   return next
 }
 
-/** Удаляет секцию `index` (её временной диапазон остаётся пустым в полосе структуры). */
+/** Удаляет секцию `index`, а соседние секции смыкаются и заполняют освободившееся место. */
 export function deleteSection(sections: TrackSection[], index: number): TrackSection[] {
-  if (!sections[index]) return sections
-  return sections.filter((_, i) => i !== index)
+  const sec = sections[index]
+  if (!sec) return sections
+  if (sections.length === 1) return []
+
+  const next = sections.slice()
+  const secEndBar = sec.startBar + sec.bars
+
+  if (index === 0) {
+    const right = next[1]!
+    const rightEndBar = right.startBar + right.bars
+    next[1] = {
+      ...right,
+      startMs: sec.startMs,
+      startBar: sec.startBar,
+      bars: Math.max(1, rightEndBar - sec.startBar),
+    }
+    next.splice(0, 1)
+    return next
+  }
+
+  const left = next[index - 1]!
+  next[index - 1] = {
+    ...left,
+    endMs: sec.endMs,
+    bars: Math.max(1, secEndBar - left.startBar),
+  }
+  next.splice(index, 1)
+  return next
+}
+
+/**
+ * Делит секцию `index` на две в точке `splitMs` (с привязкой к такту, если `snapToBar`).
+ * Обе половины остаются минимум по 1 такту.
+ */
+export function splitSection(
+  sections: TrackSection[],
+  index: number,
+  splitMs: number,
+  opts: MoveSectionBoundaryOptions,
+): TrackSection[] | null {
+  const sec = sections[index]
+  if (!sec || !Number.isFinite(splitMs)) return null
+  if (sec.bars < 2) return null
+  const barMs = Number.isFinite(opts.barMs) && opts.barMs > 0 ? opts.barMs : 0
+  const firstBeatMs = Number.isFinite(opts.firstBeatMs) ? opts.firstBeatMs : 0
+  const durationMs = Math.max(0, opts.durationMs)
+  const endBar = sec.startBar + sec.bars
+
+  let boundaryBar: number
+  let boundaryMs: number
+  if (opts.snapToBar && barMs > 0) {
+    const lo = sec.startBar + 1
+    const hi = endBar - 1
+    if (lo > hi) return null
+    const k = Math.round((splitMs - firstBeatMs) / barMs)
+    boundaryBar = Math.min(Math.max(k, lo), hi)
+    boundaryMs = Math.min(Math.max(firstBeatMs + boundaryBar * barMs, 0), durationMs)
+  } else {
+    const minDur = Math.min(MIN_SECTION_MS, Math.max(0, (sec.endMs - sec.startMs) / 2))
+    boundaryMs = Math.min(Math.max(splitMs, sec.startMs + minDur), sec.endMs - minDur)
+    const rawBar = barMs > 0 ? Math.round((boundaryMs - firstBeatMs) / barMs) : sec.startBar + Math.floor(sec.bars / 2)
+    boundaryBar = Math.min(Math.max(rawBar, sec.startBar + 1), endBar - 1)
+  }
+
+  const rounded = Math.round(boundaryMs * 10) / 10
+  if (rounded <= sec.startMs + 1 || rounded >= sec.endMs - 1) return null
+
+  const left: TrackSection = {
+    ...sec,
+    endMs: rounded,
+    bars: boundaryBar - sec.startBar,
+  }
+  const right: TrackSection = {
+    ...sec,
+    startMs: rounded,
+    startBar: boundaryBar,
+    bars: endBar - boundaryBar,
+  }
+  const next = sections.slice()
+  next.splice(index, 1, left, right)
+  return next
 }

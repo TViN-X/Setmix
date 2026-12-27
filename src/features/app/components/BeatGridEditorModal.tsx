@@ -16,6 +16,7 @@ import {
   Plus,
   RotateCcw,
   Save,
+  Scissors,
   Sparkles,
   Trash2,
   Volume2,
@@ -39,7 +40,7 @@ import {
   type TrackSectionKind,
 } from '../../../lib/tauri-track-analysis'
 import { loadSavedBpmRange } from '../bpm-range'
-import { areSectionsAdjacent, changeSectionKind, deleteSection, moveSectionBoundary } from '../wave-sections'
+import { areSectionsAdjacent, changeSectionKind, deleteSection, moveSectionBoundary, splitSection } from '../wave-sections'
 import type { Job } from '../types'
 import {
   computeWaveMedians,
@@ -1165,6 +1166,20 @@ export function BeatGridEditorModal({
     closeSectionMenu()
   }, [mutate, closeSectionMenu])
 
+  const splitSectionAt = useCallback((index: number, atMs: number) => {
+    mutate((a) => {
+      const sections = a.sections ?? []
+      const next = splitSection(sections, index, atMs, {
+        firstBeatMs,
+        barMs: beatMs * 4,
+        durationMs,
+        snapToBar: snapToGrid,
+      })
+      return next ? { ...a, sections: next } : a
+    })
+    closeSectionMenu()
+  }, [mutate, closeSectionMenu, firstBeatMs, beatMs, durationMs, snapToGrid])
+
   useEffect(() => {
     if (!sectionMenu) return
     const onMouseDown = (e: MouseEvent) => {
@@ -2277,6 +2292,32 @@ export function BeatGridEditorModal({
           </div>
 
           <div className="my-1 h-px bg-white/[0.07]" />
+
+          {menuSection.bars >= 2 ? (
+            <>
+              <button
+                type="button"
+                role="menuitem"
+                className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left transition hover:bg-white/[0.08] hover:text-white"
+                onClick={() => splitSectionAt(sectionMenu.index, (menuSection.startMs + menuSection.endMs) / 2)}
+              >
+                <Scissors className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+                <span className="flex-1">{tr('Разделить пополам', 'Split in half')}</span>
+              </button>
+              {playheadMs > menuSection.startMs + 200 && playheadMs < menuSection.endMs - 200 ? (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left transition hover:bg-white/[0.08] hover:text-white"
+                  onClick={() => splitSectionAt(sectionMenu.index, playheadMs)}
+                >
+                  <Scissors className="h-3.5 w-3.5 shrink-0 text-sky-300" />
+                  <span className="flex-1">{tr('Разделить на курсоре', 'Split at playhead')}</span>
+                </button>
+              ) : null}
+              <div className="my-1 h-px bg-white/[0.07]" />
+            </>
+          ) : null}
 
           <button
             type="button"

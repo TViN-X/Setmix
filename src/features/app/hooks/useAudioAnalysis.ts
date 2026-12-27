@@ -186,7 +186,13 @@ export function useAudioAnalysis(params: {
       const eligible = jobs.filter((job) => job.status !== 'running' && jobIds.includes(job.jobId))
       if (eligible.length === 0) return
 
-      const target = analyzeMode === 'missingOnly' ? eligible.filter((j) => !isJobAnalyzed(j)) : eligible
+      let target = eligible
+      if (analyzeMode === 'missingOnly') {
+        const checks = await Promise.all(
+          eligible.map(async (j) => isJobAnalyzed(j) && (await isTrackFullyAnalyzed(j.inputPath))),
+        )
+        target = eligible.filter((_, idx) => !checks[idx])
+      }
       if (target.length === 0) return
 
       setAnalysisError(null)
