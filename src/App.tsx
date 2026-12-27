@@ -2671,8 +2671,7 @@ function App() {
 
               {updateDownloadedPath ? (
                 <div className="mt-3 rounded-md border border-emerald-400/25 bg-emerald-500/10 p-2 text-xs text-emerald-200">
-                  {tr('Установщик скачан и запущен:', 'Installer downloaded & opened:')}{' '}
-                  <span className="break-all font-mono text-[11px]">{updateDownloadedPath}</span>
+                  {tr('Обновление загружено. Приложение обновится и перезапустится автоматически…', 'Update downloaded. The app will install and restart automatically…')}
                 </div>
               ) : null}
             </div>
@@ -2706,8 +2705,8 @@ function App() {
                   >
                     <Download className="h-3.5 w-3.5" />
                     {updateDownloading
-                      ? tr('Загрузка…', 'Downloading…')
-                      : tr('Скачать и установить', 'Download & install')}
+                      ? tr('Обновление…', 'Updating…')
+                      : tr('Обновить и перезапустить', 'Update & restart')}
                   </button>
                 ) : null}
               </div>

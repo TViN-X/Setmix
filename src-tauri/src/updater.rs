@@ -224,6 +224,90 @@ pub async fn check_github_update() -> Result<UpdateInfo, String> {
   .map_err(|e| format!("Update task error: {e}"))?
 }
 
+#[cfg(target_os = "windows")]
+fn ps_escape_single_quoted(value: &str) -> String {
+  value.replace('\'', "''")
+}
+
+#[cfg(target_os = "windows")]
+fn spawn_silent_update_and_relaunch(app: &AppHandle, installer_path: &Path) -> Result<(), String> {
+  let current_exe = std::env::current_exe()
+    .map_err(|e| format!("Не удалось определить путь к Setmix.exe: {e}"))?;
+  let install_dir = current_exe
+    .parent()
+    .ok_or_else(|| "Не удалось определить папку установки Setmix".to_string())?;
+  let pid = std::process::id();
+
+  let installer_str = installer_path.to_string_lossy().to_string();
+  let exe_str = current_exe.to_string_lossy().to_string();
+  let dir_str = install_dir
+    .to_string_lossy()
+    .trim_end_matches(['\\', '/'])
+    .to_string();
+  let is_msi = installer_str.to_lowercase().ends_with(".msi");
+
+  let install_cmd = if is_msi {
+    format!(
+      "Start-Process -FilePath 'msiexec.exe' -ArgumentList \"/i `\"$installer`\" /qn /norestart\" -Wait"
+    )
+  } else {
+    // NSIS requires /D= to be the final, unquoted argument even when the path contains spaces.
+    format!(
+      "Start-Process -FilePath $installer -ArgumentList \"/S /UPDATE /D=$installDir\" -Wait"
+    )
+  };
+
+  let script = format!(
+    "\u{FEFF}$ErrorActionPreference = 'SilentlyContinue'\r\n\
+$installer = '{installer}'\r\n\
+$exePath = '{exe}'\r\n\
+$installDir = '{dir}'\r\n\
+$parentPid = {pid}\r\n\
+try {{ Wait-Process -Id $parentPid -Timeout 30 -ErrorAction SilentlyContinue }} catch {{}}\r\n\
+Start-Sleep -Milliseconds 350\r\n\
+{install_cmd}\r\n\
+Start-Sleep -Milliseconds 300\r\n\
+if (Test-Path -LiteralPath $exePath) {{\r\n\
+  Start-Process -FilePath $exePath -WorkingDirectory $installDir\r\n\
+}}\r\n\
+Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue\r\n\
+Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue\r\n",
+    installer = ps_escape_single_quoted(&installer_str),
+    exe = ps_escape_single_quoted(&exe_str),
+    dir = ps_escape_single_quoted(&dir_str),
+    pid = pid,
+    install_cmd = install_cmd,
+  );
+
+  let script_dir = installer_path
+    .parent()
+    .map(Path::to_path_buf)
+    .unwrap_or_else(|| std::env::temp_dir().join("Setmix-Update"));
+  fs::create_dir_all(&script_dir)
+    .map_err(|e| format!("Не удалось создать папку скрипта обновления: {e}"))?;
+  let script_path = script_dir.join("apply_update.ps1");
+  fs::write(&script_path, script.as_bytes())
+    .map_err(|e| format!("Не удалось записать скрипт обновления: {e}"))?;
+
+  let mut cmd = Command::new("powershell");
+  cmd.args([
+    "-NoProfile",
+    "-ExecutionPolicy",
+    "Bypass",
+    "-WindowStyle",
+    "Hidden",
+    "-File",
+    &script_path.to_string_lossy(),
+  ]);
+  apply_no_window(&mut cmd);
+  cmd
+    .spawn()
+    .map_err(|e| format!("Не удалось запустить тихое обновление: {e}"))?;
+
+  app.exit(0);
+  Ok(())
+}
+
 #[tauri::command]
 pub async fn download_and_open_update(
   app: AppHandle,
@@ -237,6 +321,7 @@ pub async fn download_and_open_update(
     return Err("Недопустимый URL загрузки обновления".into());
   }
   let safe_name = sanitize_asset_name(&asset_name)?;
+  let app_for_exit = app.clone();
 
   tauri::async_runtime::spawn_blocking(move || -> Result<String, String> {
     let dir = std::env::temp_dir().join("Setmix-Update");
@@ -303,12 +388,18 @@ pub async fn download_and_open_update(
     );
 
     let dest_str = dest.to_string_lossy().to_string();
-    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    #[cfg(target_os = "windows")]
     {
+      spawn_silent_update_and_relaunch(&app_for_exit, &dest)?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+      let _ = app_for_exit;
       open_path_or_url(&dest_str)?;
     }
     #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
     {
+      let _ = app_for_exit;
       let parent = dir.to_string_lossy().to_string();
       let _ = open_path_or_url(&parent);
     }
