@@ -29,19 +29,40 @@ export function SettingsModal({
   const [clearing, setClearing] = useState(false)
   const [dbBusy, setDbBusy] = useState<'backup' | 'restore' | null>(null)
   const [dbStatus, setDbStatus] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null)
+  const [ctxMenuEnabled, setCtxMenuEnabled] = useState<boolean>(false)
+  const [ctxMenuBusy, setCtxMenuBusy] = useState<boolean>(false)
+  const [ctxMenuError, setCtxMenuError] = useState<string | null>(null)
 
   useEffect(() => {
     if (!open) {
       setConfirmClear(false)
       setDbStatus(null)
+      setCtxMenuError(null)
       return
     }
+    void invoke<boolean>('get_context_menu_enabled')
+      .then((val) => setCtxMenuEnabled(Boolean(val)))
+      .catch(() => {})
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !clearing && !dbBusy) onClose()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [open, clearing, dbBusy, onClose])
+
+  const handleToggleContextMenu = async () => {
+    if (ctxMenuBusy) return
+    setCtxMenuBusy(true)
+    setCtxMenuError(null)
+    try {
+      const next = await invoke<boolean>('set_context_menu_enabled', { enabled: !ctxMenuEnabled })
+      setCtxMenuEnabled(Boolean(next))
+    } catch (e) {
+      setCtxMenuError(String(e))
+    } finally {
+      setCtxMenuBusy(false)
+    }
+  }
 
   if (!open) return null
 
@@ -244,6 +265,45 @@ export function SettingsModal({
                 )
               })}
             </div>
+          </div>
+
+          {/* Контекстное меню Windows */}
+          <div className="rounded-xl border border-white/[0.08] bg-black/20 p-3">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-white/60">
+                  {tr('Контекстное меню Windows', 'Windows context menu')}
+                </div>
+                <p className="mt-1 text-xs leading-relaxed text-white/55">
+                  {tr(
+                    'Добавляет «Открыть в Setmix» и «Конвертировать в Setmix» для аудиофайлов (без прав администратора).',
+                    'Adds “Open in Setmix” and “Convert in Setmix” for audio files (no admin required).',
+                  )}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={ctxMenuBusy}
+                onClick={() => void handleToggleContextMenu()}
+                className={cn(
+                  'h-8 shrink-0 rounded-lg border px-3 text-xs font-semibold transition disabled:opacity-40',
+                  ctxMenuEnabled
+                    ? 'border-emerald-400/45 bg-emerald-500/20 text-emerald-200 hover:bg-emerald-500/30'
+                    : 'border-white/15 bg-white/[0.06] text-white/80 hover:bg-white/12',
+                )}
+              >
+                {ctxMenuBusy
+                  ? '…'
+                  : ctxMenuEnabled
+                    ? tr('Включено', 'Enabled')
+                    : tr('Включить', 'Enable')}
+              </button>
+            </div>
+            {ctxMenuError ? (
+              <div className="mt-2 rounded-lg border border-red-400/30 bg-red-500/10 px-2.5 py-1.5 text-xs text-red-200">
+                {ctxMenuError}
+              </div>
+            ) : null}
           </div>
 
           {/* Резервная копия БД */}

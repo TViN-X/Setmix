@@ -791,15 +791,8 @@ export function LibrarySidebar({
         </div>
       </div>
 
-      {/* Дерево */}
-      <div
-        className="min-h-0 flex-1 space-y-3 overflow-y-auto px-2.5 py-2.5"
-        onContextMenu={(e) => {
-          e.preventDefault()
-          setContextMenu({ kind: 'empty', x: e.clientX, y: e.clientY })
-        }}
-      >
-        {/* Черновик (корзина подготовки) */}
+      {/* Закреплённый «Черновик» (корзина подготовки) */}
+      <div className="shrink-0 border-b border-white/[0.07] px-2.5 py-2">
         <button
           type="button"
           data-playlist-drop-id="__draft__"
@@ -834,6 +827,16 @@ export function LibrarySidebar({
             </span>
           ) : null}
         </button>
+      </div>
+
+      {/* Дерево */}
+      <div
+        className="min-h-0 flex-1 space-y-3 overflow-y-auto px-2.5 py-2.5"
+        onContextMenu={(e) => {
+          e.preventDefault()
+          setContextMenu({ kind: 'empty', x: e.clientX, y: e.clientY })
+        }}
+      >
 
         {/* Корень «Плейлисты» */}
         <div className="rounded-xl border border-white/[0.07] bg-white/[0.02] p-1.5">

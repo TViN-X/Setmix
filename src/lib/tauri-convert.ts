@@ -5,6 +5,7 @@ export interface ConvertOptions {
   outputFormat: string
   quality: string
   outputDir?: string | null
+  overwrite?: boolean
 }
 
 export interface ConvertJob {

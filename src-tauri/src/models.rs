@@ -17,6 +17,8 @@ pub struct ConvertOptions {
   pub output_format: String,
   pub quality: String,
   pub output_dir: Option<String>,
+  #[serde(default)]
+  pub overwrite: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]

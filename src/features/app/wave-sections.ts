@@ -165,3 +165,70 @@ export function splitSection(
   next.splice(index, 1, left, right)
   return next
 }
+
+/**
+ * Смещает внешний край первой секции (`edge === 'start'`) или последней секции (`edge === 'end'`),
+ * чтобы можно было вручную подправить начало интро или конец аутро после коррекции сетки.
+ */
+export function moveSectionEdge(
+  sections: TrackSection[],
+  edge: 'start' | 'end',
+  targetMs: number,
+  opts: MoveSectionBoundaryOptions,
+): TrackSection[] | null {
+  if (sections.length === 0 || !Number.isFinite(targetMs)) return null
+  const durationMs = Math.max(0, opts.durationMs)
+  const barMs = Number.isFinite(opts.barMs) && opts.barMs > 0 ? opts.barMs : 0
+  const firstBeatMs = Number.isFinite(opts.firstBeatMs) ? opts.firstBeatMs : 0
+
+  if (edge === 'start') {
+    const sec = sections[0]!
+    const endBar = sec.startBar + sec.bars
+    let startMs: number
+    let startBar: number
+    if (opts.snapToBar && barMs > 0) {
+      const minBar = Math.ceil((0 - firstBeatMs) / barMs)
+      const maxBar = endBar - 1
+      if (minBar > maxBar) return null
+      const k = Math.min(Math.max(Math.round((targetMs - firstBeatMs) / barMs), minBar), maxBar)
+      startBar = k
+      startMs = Math.min(Math.max(firstBeatMs + k * barMs, 0), Math.max(0, sec.endMs - barMs))
+    } else {
+      const minDur = Math.min(MIN_SECTION_MS, Math.max(0, sec.endMs))
+      startMs = Math.min(Math.max(targetMs, 0), Math.max(0, sec.endMs - minDur))
+      startBar = barMs > 0 ? Math.min(endBar - 1, Math.round((startMs - firstBeatMs) / barMs)) : sec.startBar
+    }
+    const rounded = Math.round(startMs * 10) / 10
+    if (Math.abs(rounded - sec.startMs) < 0.05) return sections
+    const next = sections.slice()
+    next[0] = { ...sec, startMs: rounded, startBar, bars: Math.max(1, endBar - startBar) }
+    return next
+  }
+
+  const lastIdx = sections.length - 1
+  const sec = sections[lastIdx]!
+  let endMs: number
+  let bars: number
+  if (opts.snapToBar && barMs > 0) {
+    if (targetMs >= durationMs - barMs * 0.35) {
+      endMs = durationMs
+      bars = Math.max(1, Math.round((durationMs - sec.startMs) / barMs))
+    } else {
+      const minBar = sec.startBar + 1
+      const maxBar = Math.floor((durationMs - firstBeatMs) / barMs)
+      if (minBar > maxBar) return null
+      const k = Math.min(Math.max(Math.round((targetMs - firstBeatMs) / barMs), minBar), maxBar)
+      endMs = Math.min(Math.max(firstBeatMs + k * barMs, sec.startMs + barMs), durationMs)
+      bars = Math.max(1, k - sec.startBar)
+    }
+  } else {
+    const minDur = Math.min(MIN_SECTION_MS, Math.max(0, durationMs - sec.startMs))
+    endMs = Math.min(Math.max(targetMs, Math.min(durationMs, sec.startMs + minDur)), durationMs)
+    bars = barMs > 0 ? Math.max(1, Math.round((endMs - sec.startMs) / barMs)) : sec.bars
+  }
+  const rounded = Math.round(endMs * 10) / 10
+  if (Math.abs(rounded - sec.endMs) < 0.05) return sections
+  const next = sections.slice()
+  next[lastIdx] = { ...sec, endMs: rounded, bars }
+  return next
+}

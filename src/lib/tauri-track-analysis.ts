@@ -66,6 +66,8 @@ export interface TrackAnalysis {
   binsPerSecond: number
   features?: TrackFeatures | null
   sections?: TrackSection[]
+  /** true, если разметка (сетка, секции, cue) сохранялась пользователем вручную */
+  manualEdited?: boolean
 }
 
 export async function getTrackAnalysis(path: string): Promise<TrackAnalysis | null> {

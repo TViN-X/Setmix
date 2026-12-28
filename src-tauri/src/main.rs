@@ -11,18 +11,38 @@ mod models;
 mod playlists;
 mod probe;
 mod set_builder;
+mod shell_integration;
 mod splash;
 mod tags;
 mod tasks;
 mod updater;
 mod usb_export;
 
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 fn main() {
   tauri::Builder::default()
+    .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+      if let Some((mode, paths)) = shell_integration::parse_cli_args(&args) {
+        if mode == "convert" {
+          shell_integration::open_or_update_quick_convert(app, paths);
+          return;
+        }
+        if !paths.is_empty() {
+          app.state::<shell_integration::CliLaunchState>().push("open", paths.clone());
+          let _ = app.emit_to("main", "cli://open-files", paths);
+        }
+      }
+      if let Some(main_win) = app.get_webview_window("main") {
+        splash::restore_window_state(app, &main_win);
+        let _ = main_win.show();
+        let _ = main_win.unminimize();
+        let _ = main_win.set_focus();
+      }
+    }))
     .plugin(tauri_plugin_dialog::init())
     .manage(tasks::TaskRegistry::default())
+    .manage(shell_integration::CliLaunchState::default())
     .invoke_handler(tauri::generate_handler![
       convert::start_convert,
       convert::cancel_convert,
@@ -68,7 +88,10 @@ fn main() {
       set_builder::build_set,
       updater::check_github_update,
       updater::download_and_open_update,
-      updater::open_external_url
+      updater::open_external_url,
+      shell_integration::get_context_menu_enabled,
+      shell_integration::set_context_menu_enabled,
+      shell_integration::take_cli_launch_paths
     ])
     .on_window_event(|window, event| {
       if window.label() != "main" {
@@ -86,6 +109,22 @@ fn main() {
       }
     })
     .setup(|app| {
+      let args: Vec<String> = std::env::args().collect();
+      if let Some((mode, paths)) = shell_integration::parse_cli_args(&args) {
+        if mode == "convert" {
+          if let Some(main_win) = app.get_webview_window("main") {
+            let _ = main_win.hide();
+          }
+          if let Some(splash_win) = app.get_webview_window("splashscreen") {
+            let _ = splash_win.close();
+          }
+          shell_integration::open_or_update_quick_convert(app.handle(), paths);
+          return Ok(());
+        }
+        if !paths.is_empty() {
+          app.state::<shell_integration::CliLaunchState>().push("open", paths);
+        }
+      }
       // Make sure we never show an empty main window before frontend is ready.
       if let Some(main_win) = app.get_webview_window("main") {
         let _ = main_win.hide();

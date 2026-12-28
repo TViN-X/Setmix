@@ -39,8 +39,16 @@ import {
   type TrackSection,
   type TrackSectionKind,
 } from '../../../lib/tauri-track-analysis'
-import { loadSavedBpmRange } from '../bpm-range'
-import { areSectionsAdjacent, changeSectionKind, deleteSection, moveSectionBoundary, splitSection } from '../wave-sections'
+import { loadSavedBpmRange, saveBpmRange, type BpmRange } from '../bpm-range'
+import { BpmRangeSelector } from './BpmRangeSelector'
+import {
+  areSectionsAdjacent,
+  changeSectionKind,
+  deleteSection,
+  moveSectionBoundary,
+  moveSectionEdge,
+  splitSection,
+} from '../wave-sections'
 import type { Job } from '../types'
 import {
   computeWaveMedians,
@@ -199,11 +207,16 @@ export function BeatGridEditorModal({
     moved: boolean
   } | null>(null)
   const initialFirstBeatRef = useRef<number>(0)
-  /** Активное перетаскивание границы между секциями в полосе структуры. */
-  const sectionDragRef = useRef<{ index: number; pointerId: number } | null>(null)
+  /** Активное перетаскивание границы между секциями или внешнего края первой/последней секции. */
+  const sectionDragRef = useRef<{
+    target: { kind: 'between'; index: number } | { kind: 'start' } | { kind: 'end' }
+    pointerId: number
+  } | null>(null)
   const sectionStripRef = useRef<HTMLDivElement | null>(null)
   const sectionMenuRef = useRef<HTMLDivElement | null>(null)
-  const [activeSectionBoundary, setActiveSectionBoundary] = useState<number | null>(null)
+  const [activeSectionBoundary, setActiveSectionBoundary] = useState<string | null>(null)
+  const [structureDialogOpen, setStructureDialogOpen] = useState(false)
+  const [structureBpmRange, setStructureBpmRange] = useState<BpmRange>(() => loadSavedBpmRange())
   /** Контекстное меню секции: индекс блока и координаты курсора. */
   const [sectionMenu, setSectionMenu] = useState<{ index: number; x: number; y: number } | null>(null)
   const [sectionKindMenuOpen, setSectionKindMenuOpen] = useState(false)
@@ -616,7 +629,7 @@ export function BeatGridEditorModal({
     try {
       setSaving(true)
       setError(null)
-      const saved = await saveTrackAnalysis(analysis)
+      const saved = await saveTrackAnalysis({ ...analysis, manualEdited: true })
       setAnalysis(saved)
       setDirty(false)
       setSavedFlash(true)
@@ -1089,34 +1102,49 @@ export function BeatGridEditorModal({
     return best ? { kind: best.kind, slot: best.slot } : null
   }, [analysis, viewStart, viewDuration])
 
-  // ---- смещение границы между двумя соседними секциями структуры ----
-  const moveSectionToClientX = useCallback((index: number, clientX: number) => {
-    const strip = sectionStripRef.current
-    const rect = strip?.getBoundingClientRect()
-    if (!strip || !rect || !(rect.width > 0) || !(durationMs > 0)) return
-    const targetMs = clamp(((clientX - rect.left) / rect.width) * durationMs, 0, durationMs)
-    const opts = { firstBeatMs, barMs: beatMs * 4, durationMs, snapToBar: snapToGrid }
-    mutate((a) => {
-      const sections = a.sections ?? []
-      const next = moveSectionBoundary(sections, index, targetMs, opts)
-      if (!next) return a
-      return next === sections ? a : { ...a, sections: next }
-    })
-  }, [durationMs, firstBeatMs, beatMs, snapToGrid, mutate])
+  // ---- смещение границы между соседними секциями или внешнего края первой/последней секции ----
+  const moveSectionToClientX = useCallback(
+    (
+      target: { kind: 'between'; index: number } | { kind: 'start' } | { kind: 'end' },
+      clientX: number,
+    ) => {
+      const strip = sectionStripRef.current
+      const rect = strip?.getBoundingClientRect()
+      if (!strip || !rect || !(rect.width > 0) || !(durationMs > 0)) return
+      const targetMs = clamp(((clientX - rect.left) / rect.width) * durationMs, 0, durationMs)
+      const opts = { firstBeatMs, barMs: beatMs * 4, durationMs, snapToBar: snapToGrid }
+      mutate((a) => {
+        const sections = a.sections ?? []
+        const next =
+          target.kind === 'between'
+            ? moveSectionBoundary(sections, target.index, targetMs, opts)
+            : moveSectionEdge(sections, target.kind, targetMs, opts)
+        if (!next) return a
+        return next === sections ? a : { ...a, sections: next }
+      })
+    },
+    [durationMs, firstBeatMs, beatMs, snapToGrid, mutate],
+  )
 
-  const onSectionBoundaryPointerDown = useCallback((index: number, e: ReactPointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0 || !analysis || !(durationMs > 0)) return
-    e.preventDefault()
-    e.stopPropagation()
-    e.currentTarget.setPointerCapture(e.pointerId)
-    sectionDragRef.current = { index, pointerId: e.pointerId }
-    setActiveSectionBoundary(index)
-  }, [analysis, durationMs])
+  const onSectionBoundaryPointerDown = useCallback(
+    (
+      target: { kind: 'between'; index: number } | { kind: 'start' } | { kind: 'end' },
+      e: ReactPointerEvent<HTMLDivElement>,
+    ) => {
+      if (e.button !== 0 || !analysis || !(durationMs > 0)) return
+      e.preventDefault()
+      e.stopPropagation()
+      e.currentTarget.setPointerCapture(e.pointerId)
+      sectionDragRef.current = { target, pointerId: e.pointerId }
+      setActiveSectionBoundary(target.kind === 'between' ? `between-${target.index}` : target.kind)
+    },
+    [analysis, durationMs],
+  )
 
   const onSectionBoundaryPointerMove = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
     const drag = sectionDragRef.current
     if (!drag || drag.pointerId !== e.pointerId) return
-    moveSectionToClientX(drag.index, e.clientX)
+    moveSectionToClientX(drag.target, e.clientX)
   }, [moveSectionToClientX])
 
   const endSectionBoundaryDrag = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
@@ -1429,27 +1457,28 @@ export function BeatGridEditorModal({
     })
   }, [analysis, mutate, tr])
 
-  const redetectStructure = useCallback(() => {
+  const runStructureAnalysisWithRange = useCallback((range: BpmRange) => {
     if (!job || !analysis || reanalyzingDnb) return
+    setStructureDialogOpen(false)
     setReanalyzingDnb(true)
     setError(null)
     void (async () => {
       try {
         const prevCues = analysis.hotCues
         const prevMainCue = analysis.mainCueMs
-        const savedRange = loadSavedBpmRange()
         const nextRaw = await analyzeTrack(
           job.inputPath,
-          analysis.bpm,
+          null,
           true,
-          savedRange.min,
-          savedRange.max,
-          savedRange.profile ?? null,
+          range.min,
+          range.max,
+          range.profile ?? null,
         )
         const merged: TrackAnalysis = {
           ...nextRaw,
           mainCueMs: prevMainCue,
           hotCues: prevCues?.some(Boolean) ? prevCues : nextRaw.hotCues,
+          manualEdited: false,
         }
         initialFirstBeatRef.current = merged.firstBeatMs
         setAnalysis(merged)
@@ -1457,12 +1486,21 @@ export function BeatGridEditorModal({
         setBins(waveBins)
         setMedians(computeWaveMedians(waveBins))
         setDirty(true)
+        if (Number.isFinite(merged.bpm) && merged.bpm > 0) {
+          onAnalysisSyncedRef.current?.(job.jobId, merged.bpm)
+        }
       } catch (e) {
         setError(String(e))
       } finally {
         setReanalyzingDnb(false)
       }
     })()
+  }, [job, analysis, reanalyzingDnb])
+
+  const redetectStructure = useCallback(() => {
+    if (!job || !analysis || reanalyzingDnb) return
+    setStructureBpmRange(loadSavedBpmRange())
+    setStructureDialogOpen(true)
   }, [job, analysis, reanalyzingDnb])
 
   const hotCues: (CuePoint | null)[] = useMemo(() => {
@@ -1646,6 +1684,40 @@ export function BeatGridEditorModal({
                         </button>
                       )
                     })}
+                    {/* Ручка левого края первой секции (Интро) */}
+                    {(() => {
+                      const first = analysis.sections![0]
+                      if (!first) return null
+                      const startPct = clamp((first.startMs / durationMs) * 100, 0, 100)
+                      const active = activeSectionBoundary === 'start'
+                      const st = SECTION_STYLE[first.kind] ?? SECTION_STYLE.groove
+                      return (
+                        <div
+                          key="boundary-start"
+                          role="separator"
+                          aria-orientation="vertical"
+                          aria-label={tr('Начало первой секции', 'Start of first section')}
+                          title={`${tr('Потяни, чтобы сместить начало', 'Drag to move start')}: ${tr(st.labelRu, st.labelEn)}`}
+                          data-section-boundary="start"
+                          onPointerDown={(e) => onSectionBoundaryPointerDown({ kind: 'start' }, e)}
+                          onPointerMove={onSectionBoundaryPointerMove}
+                          onPointerUp={endSectionBoundaryDrag}
+                          onPointerCancel={endSectionBoundaryDrag}
+                          style={{ left: `${startPct}%` }}
+                          className={`group absolute bottom-0 top-0 z-10 flex w-3 cursor-col-resize touch-none items-stretch justify-center ${
+                            startPct < 1 ? 'translate-x-0' : '-translate-x-1/2'
+                          }`}
+                        >
+                          <span
+                            className={`my-[3px] w-[2px] rounded-full transition-colors ${
+                              active
+                                ? 'bg-white shadow-[0_0_6px_rgba(255,255,255,0.85)]'
+                                : 'bg-white/35 group-hover:bg-white group-hover:shadow-[0_0_5px_rgba(255,255,255,0.6)]'
+                            }`}
+                          />
+                        </div>
+                      )
+                    })()}
                     {/* Ручки смещения границ между соседними секциями: тянешь — одна растёт, другая сжимается */}
                     {(analysis.sections ?? []).slice(0, -1).map((sec, i) => {
                       const next = analysis.sections![i + 1]!
@@ -1653,7 +1725,7 @@ export function BeatGridEditorModal({
                       if (!areSectionsAdjacent(sec, next)) return null
                       const boundaryMs = sec.endMs
                       const boundaryPct = clamp((boundaryMs / durationMs) * 100, 0, 100)
-                      const active = activeSectionBoundary === i
+                      const active = activeSectionBoundary === `between-${i}`
                       const leftSt = SECTION_STYLE[sec.kind] ?? SECTION_STYLE.groove
                       const rightSt = SECTION_STYLE[next.kind] ?? SECTION_STYLE.groove
                       return (
@@ -1664,7 +1736,7 @@ export function BeatGridEditorModal({
                           aria-label={`${tr('Граница секций', 'Section boundary')} ${tr(leftSt.labelRu, leftSt.labelEn)} / ${tr(rightSt.labelRu, rightSt.labelEn)}`}
                           title={`${tr('Потяни, чтобы сместить границу', 'Drag to move boundary')}: ${tr(leftSt.labelRu, leftSt.labelEn)} ↔ ${tr(rightSt.labelRu, rightSt.labelEn)}`}
                           data-section-boundary={i}
-                          onPointerDown={(e) => onSectionBoundaryPointerDown(i, e)}
+                          onPointerDown={(e) => onSectionBoundaryPointerDown({ kind: 'between', index: i }, e)}
                           onPointerMove={onSectionBoundaryPointerMove}
                           onPointerUp={endSectionBoundaryDrag}
                           onPointerCancel={endSectionBoundaryDrag}
@@ -1681,6 +1753,41 @@ export function BeatGridEditorModal({
                         </div>
                       )
                     })}
+                    {/* Ручка правого края последней секции (Аутро) */}
+                    {(() => {
+                      const list = analysis.sections ?? []
+                      const last = list[list.length - 1]
+                      if (!last) return null
+                      const endPct = clamp((last.endMs / durationMs) * 100, 0, 100)
+                      const active = activeSectionBoundary === 'end'
+                      const st = SECTION_STYLE[last.kind] ?? SECTION_STYLE.groove
+                      return (
+                        <div
+                          key="boundary-end"
+                          role="separator"
+                          aria-orientation="vertical"
+                          aria-label={tr('Конец последней секции', 'End of last section')}
+                          title={`${tr('Потяни, чтобы сместить конец', 'Drag to move end')}: ${tr(st.labelRu, st.labelEn)}`}
+                          data-section-boundary="end"
+                          onPointerDown={(e) => onSectionBoundaryPointerDown({ kind: 'end' }, e)}
+                          onPointerMove={onSectionBoundaryPointerMove}
+                          onPointerUp={endSectionBoundaryDrag}
+                          onPointerCancel={endSectionBoundaryDrag}
+                          style={{ left: `${endPct}%` }}
+                          className={`group absolute bottom-0 top-0 z-10 flex w-3 cursor-col-resize touch-none items-stretch justify-center ${
+                            endPct > 99 ? '-translate-x-full' : '-translate-x-1/2'
+                          }`}
+                        >
+                          <span
+                            className={`my-[3px] w-[2px] rounded-full transition-colors ${
+                              active
+                                ? 'bg-white shadow-[0_0_6px_rgba(255,255,255,0.85)]'
+                                : 'bg-white/35 group-hover:bg-white group-hover:shadow-[0_0_5px_rgba(255,255,255,0.6)]'
+                            }`}
+                          />
+                        </div>
+                      )
+                    })()}
                   </div>
                 ) : (
                   <div className="flex items-center justify-between gap-2 border-t border-white/[0.08] bg-[#0b0f17] px-2.5 py-1.5">
@@ -1839,45 +1946,6 @@ export function BeatGridEditorModal({
                       </h3>
                     </div>
                     <div className="flex items-center gap-3">
-                      <button
-                        type="button"
-                        disabled={reanalyzingDnb || saving || !job}
-                        onClick={() => {
-                          if (!job || reanalyzingDnb) return
-                          setReanalyzingDnb(true)
-                          setError(null)
-                          void (async () => {
-                            try {
-                              const prevCues = analysis?.hotCues
-                              const prevMainCue = analysis?.mainCueMs ?? null
-                              const nextRaw = await analyzeTrack(job.inputPath, null, true, 155, 195, 'high_bpm')
-                              const merged: TrackAnalysis = {
-                                ...nextRaw,
-                                mainCueMs: prevMainCue,
-                                hotCues: prevCues?.some(Boolean) ? prevCues : nextRaw.hotCues,
-                              }
-                              initialFirstBeatRef.current = merged.firstBeatMs
-                              setAnalysis(merged)
-                              const waveBins = decodeWaveform(merged)
-                              setBins(waveBins)
-                              setMedians(computeWaveMedians(waveBins))
-                              setDirty(true)
-                              if (Number.isFinite(merged.bpm) && merged.bpm > 0) {
-                                onAnalysisSyncedRef.current?.(job.jobId, merged.bpm)
-                              }
-                            } catch (e) {
-                              setError(String(e))
-                            } finally {
-                              setReanalyzingDnb(false)
-                            }
-                          })()
-                        }}
-                        className="inline-flex items-center gap-1 rounded-md border border-emerald-400/30 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-200 transition hover:bg-emerald-500/20 disabled:opacity-40"
-                        title={tr('Переанализировать по шаблону DnB / High BPM (155–195 BPM)', 'Re-analyze with DnB / High BPM template (155–195 BPM)')}
-                      >
-                        {reanalyzingDnb ? <LoaderCircle className="h-3 w-3 animate-spin" /> : <AudioWaveform className="h-3 w-3" />}
-                        {tr('Переанализ DnB', 'Re-analyze DnB')}
-                      </button>
                       <button
                         type="button"
                         className="inline-flex items-center gap-1 text-[11px] text-white/45 transition hover:text-white/85"
@@ -2328,6 +2396,63 @@ export function BeatGridEditorModal({
             <Trash2 className="h-3.5 w-3.5 shrink-0" />
             <span className="flex-1">{tr('Удалить', 'Delete')}</span>
           </button>
+        </div>
+      ) : null}
+
+      {structureDialogOpen ? (
+        <div
+          className="fixed inset-0 z-[120] flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal
+          onMouseDown={() => setStructureDialogOpen(false)}
+        >
+          <div
+            className="w-[min(480px,92vw)] rounded-2xl border border-white/[0.12] bg-[#0d111a]/[0.97] p-5 shadow-[0_24px_64px_rgba(0,0,0,0.75)] backdrop-blur-xl"
+            onMouseDown={(e) => e.stopPropagation()}
+          >
+            <div className="text-base font-semibold text-white">
+              {tr('Анализ структуры и темпа', 'Structure & tempo analysis')}
+            </div>
+            <div className="mt-1.5 text-xs text-white/60">
+              {tr(
+                'Выберите пресет диапазона BPM для пересчёта сетки и структуры трека.',
+                'Choose a BPM range preset to re-detect the beat grid and track structure.',
+              )}
+            </div>
+
+            {analysis?.manualEdited ? (
+              <div className="mt-3 rounded-xl border border-amber-400/25 bg-amber-500/10 px-3 py-2 text-xs text-amber-100">
+                {tr(
+                  'У этого трека есть вручную расставленные данные (сетка, секции или cue). Повторный анализ перезапишет сетку и секции.',
+                  'This track has manually edited data (grid, sections, or cues). Re-analysis will overwrite the grid and sections.',
+                )}
+              </div>
+            ) : null}
+
+            <BpmRangeSelector
+              value={structureBpmRange}
+              onChange={(next) => {
+                setStructureBpmRange(next)
+                saveBpmRange(next)
+              }}
+            />
+
+            <div className="mt-4 flex gap-2">
+              <Button
+                variant="secondary"
+                className="flex-1"
+                onClick={() => setStructureDialogOpen(false)}
+              >
+                {tr('Отмена', 'Cancel')}
+              </Button>
+              <Button
+                className="flex-1 bg-[rgb(var(--accent))] text-white hover:brightness-110"
+                onClick={() => runStructureAnalysisWithRange(structureBpmRange)}
+              >
+                {tr('Анализировать', 'Analyze')}
+              </Button>
+            </div>
+          </div>
         </div>
       ) : null}
     </div>

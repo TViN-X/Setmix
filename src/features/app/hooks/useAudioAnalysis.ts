@@ -52,19 +52,29 @@ async function analyzeSingleTrack(params: {
   inputPath: string
   inputName: string
   bpmRange: BpmRange
+  overwriteManual?: boolean
   getAudioCtx: () => AudioContext
   isCancelled: () => boolean
   tr: (ru: string, en: string) => string
 }): Promise<{ bpm: string | null; camelotKey: string | null; tagWarning: string | null }> {
-  const { inputPath, inputName, bpmRange, getAudioCtx, isCancelled, tr } = params
+  const { inputPath, inputName, bpmRange, overwriteManual = false, getAudioCtx, isCancelled, tr } = params
 
-  // 1) Rust analyze_track (BELOW_NORMAL_PRIORITY_CLASS) декодирует файл ОДИН раз,
+  // 1) Читаем текущий кэш заранее: если трек размечен вручную и перезапись не разрешена,
+  //    не вызываем Rust analyze_track с перезаписью файла — сохраняем ручную разметку.
+  const prevCached = await getTrackAnalysis(inputPath).catch(() => null)
+  if (!overwriteManual && prevCached?.manualEdited) {
+    const existingTags = await getFileTags(inputPath).catch(() => null)
+    const keptBpm =
+      Number.isFinite(prevCached.bpm) && prevCached.bpm > 0
+        ? String(Math.round(prevCached.bpm * 100) / 100)
+        : (existingTags?.bpm ?? null)
+    const keptKey = existingTags?.initialKey ?? null
+    return { bpm: keptBpm, camelotKey: keptKey, tagWarning: null }
+  }
+
+  //    Rust analyze_track (BELOW_NORMAL_PRIORITY_CLASS) декодирует файл ОДИН раз,
   //    строит точную сетку + 3-полосную волну и кэширует 18с i16-сегменты.
-  const prevCachedPromise = getTrackAnalysis(inputPath).catch(() => null)
-  const [prevCached, fullRaw] = await Promise.all([
-    prevCachedPromise,
-    analyzeTrack(inputPath, null, true, bpmRange.min, bpmRange.max, bpmRange.profile ?? null),
-  ])
+  const fullRaw = await analyzeTrack(inputPath, null, true, bpmRange.min, bpmRange.max, bpmRange.profile ?? null)
 
   if (isCancelled()) return { bpm: null, camelotKey: null, tagWarning: null }
 
@@ -80,11 +90,16 @@ async function analyzeSingleTrack(params: {
   }
 
   let full = fullRaw
-  if (prevCached) {
+  if (prevCached && !overwriteManual) {
     full = {
       ...full,
       mainCueMs: prevCached.mainCueMs ?? full.mainCueMs,
       hotCues: prevCached.hotCues?.some(Boolean) ? prevCached.hotCues : full.hotCues,
+    }
+  } else if (overwriteManual) {
+    full = {
+      ...full,
+      manualEdited: false,
     }
   }
   if (full.features && keyRes.keyConfidence != null) {
@@ -171,6 +186,7 @@ export function useAudioAnalysis(params: {
     total: number
     analyzedCount: number
     unanalyzedCount: number
+    manualCount: number
   }>(null)
 
   const analysisTargetCount = useMemo(() => {
@@ -180,7 +196,7 @@ export function useAudioAnalysis(params: {
   }, [jobs, checkedJobIds])
 
   const runAnalysisForJobIds = useCallback(
-    async (jobIds: string[], analyzeMode: 'all' | 'missingOnly') => {
+    async (jobIds: string[], analyzeMode: 'all' | 'missingOnly', overwriteManual = false) => {
       if (isConverting || isAnalyzingFiles) return
 
       const eligible = jobs.filter((job) => job.status !== 'running' && jobIds.includes(job.jobId))
@@ -232,6 +248,7 @@ export function useAudioAnalysis(params: {
                 inputPath: job.inputPath,
                 inputName: job.inputName,
                 bpmRange,
+                overwriteManual,
                 getAudioCtx,
                 isCancelled: () => analysisCancelRef.current,
                 tr,
@@ -376,15 +393,27 @@ export function useAudioAnalysis(params: {
       const checks = await Promise.all(
         eligible.map(async (job) => {
           const hasTags = isJobAnalyzed(job)
-          const hasFull = await isTrackFullyAnalyzed(job.inputPath)
-          return hasTags && hasFull
+          const cached = await getTrackAnalysis(job.inputPath).catch(() => null)
+          const hasFull =
+            cached != null &&
+            Number.isFinite(cached.bpm) &&
+            cached.bpm > 0 &&
+            Number.isFinite(cached.durationMs) &&
+            cached.durationMs > 0 &&
+            Number.isFinite(cached.binsPerSecond) &&
+            cached.binsPerSecond > 0 &&
+            typeof cached.waveform === 'string' &&
+            cached.waveform.length > 0 &&
+            cached.features != null
+          return { analyzed: hasTags && hasFull, manual: Boolean(cached?.manualEdited) }
         }),
       )
-      const analyzedCount = checks.filter(Boolean).length
+      const analyzedCount = checks.filter((c) => c.analyzed).length
+      const manualCount = checks.filter((c) => c.manual).length
       const unanalyzedCount = eligible.length - analyzedCount
 
       // Всегда открываем диалог перед стартом анализа, чтобы можно было выбрать диапазон BPM.
-      setAnalysisConfirm({ jobIds, total: eligible.length, analyzedCount, unanalyzedCount })
+      setAnalysisConfirm({ jobIds, total: eligible.length, analyzedCount, unanalyzedCount, manualCount })
     },
     [isAnalyzingFiles, isConverting, jobs],
   )

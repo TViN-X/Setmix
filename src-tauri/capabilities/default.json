@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main-capability",
   "description": "Main window capabilities",
-  "windows": ["main", "splashscreen"],
+  "windows": ["main", "splashscreen", "quick-convert"],
   "permissions": [
     "core:path:default",
     "core:event:default",
@@ -63,7 +63,10 @@
     "allow-build-set",
     "allow-check-github-update",
     "allow-download-and-open-update",
-    "allow-open-external-url"
+    "allow-open-external-url",
+    "allow-get-context-menu-enabled",
+    "allow-set-context-menu-enabled",
+    "allow-take-cli-launch-paths"
   ]
 }
 

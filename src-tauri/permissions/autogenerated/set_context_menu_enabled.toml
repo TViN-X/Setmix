@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-context-menu-enabled"
+description = "Enables the set_context_menu_enabled command without any pre-configured scope."
+commands.allow = ["set_context_menu_enabled"]
+
+[[permission]]
+identifier = "deny-set-context-menu-enabled"
+description = "Denies the set_context_menu_enabled command without any pre-configured scope."
+commands.deny = ["set_context_menu_enabled"]

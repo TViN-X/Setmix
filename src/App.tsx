@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
 import { invoke } from '@tauri-apps/api/core'
+import { listen } from '@tauri-apps/api/event'
 import { CheckCircle2, Download, ExternalLink, FileAudio, RefreshCw, Settings, X } from 'lucide-react'
 import { SettingsModal } from './features/app/components/SettingsModal'
 import { Button } from './components/ui/button'
@@ -398,7 +399,7 @@ function App() {
     }
   }, [])
 
-  const player = usePlayer(jobs)
+  const player = usePlayer(jobs, { disableAutoAdvance: beatGridJobId != null })
   const {
     audioRef,
     playingJob,
@@ -421,6 +422,7 @@ function App() {
     togglePause,
     auditionTransition,
     resumeJobAt,
+    prepareJobPaused,
     auditioningPairId,
   } = player
 
@@ -548,6 +550,7 @@ function App() {
     onAnalyzeFiles,
     cancelAnalysis,
   } = analysis
+  const [overwriteManualAnalysis, setOverwriteManualAnalysis] = useState(false)
 
   const tag = useTagEditor({
     jobs,
@@ -1305,6 +1308,31 @@ function App() {
   }, [addPaths, importDroppedToLibrary])
 
   useEffect(() => {
+    let cancelled = false
+    let unlisten: (() => void) | undefined
+
+    void invoke<{ mode: string; paths: string[] } | null>('take_cli_launch_paths')
+      .then((req) => {
+        if (cancelled || !req || req.mode !== 'open' || !req.paths.length) return
+        void addPaths(req.paths)
+      })
+      .catch(() => {})
+
+    void listen<string[]>('cli://open-files', (ev) => {
+      const paths = ev.payload ?? []
+      if (paths.length > 0) void addPaths(paths)
+    }).then((fn) => {
+      if (cancelled) fn()
+      else unlisten = fn
+    })
+
+    return () => {
+      cancelled = true
+      unlisten?.()
+    }
+  }, [addPaths])
+
+  useEffect(() => {
     const isTypingTarget = (target: EventTarget | null) => {
       const el = target as HTMLElement | null
       if (!el) return false
@@ -1565,7 +1593,7 @@ function App() {
             <BeatGridEditorModal
               open
               job={jobs.find((j) => j.jobId === beatGridJobId) ?? null}
-              sharedAudioRef={playingJob?.jobId === beatGridJobId ? audioRef : undefined}
+              sharedAudioRef={audioRef}
               onClose={(handoff) => {
                 const closingJob = jobs.find((j) => j.jobId === beatGridJobId) ?? null
                 setBeatGridJobId(null)
@@ -1716,8 +1744,8 @@ function App() {
             onRemoveSelected={onRemoveSelected}
             onOpenContextMenu={(jobId, x, y) => setTaskContextMenu({ x, y, jobId })}
             onOpenBeatGridEditor={(jobId) => {
-              // Если играет именно этот трек — переиспользуем общий <audio> без остановки и заикания.
-              if (playingJob && playingJob.jobId !== jobId) stopPlayback()
+              const target = jobs.find((j) => j.jobId === jobId)
+              if (target) prepareJobPaused(target)
               setBeatGridHandoff({ timeMs: 0, playing: false })
               setBeatGridJobId(jobId)
             }}
@@ -1807,8 +1835,8 @@ function App() {
         isDraftView={isDraftView}
         onOpenTagEditor={openTagEditor}
         onOpenBeatGridEditor={(jobId) => {
-          // Если играет именно этот трек — переиспользуем общий <audio> без остановки и заикания.
-          if (playingJob && playingJob.jobId !== jobId) stopPlayback()
+          const target = jobs.find((j) => j.jobId === jobId)
+          if (target) prepareJobPaused(target)
           setBeatGridHandoff({ timeMs: 0, playing: false })
           setBeatGridJobId(jobId)
         }}
@@ -1829,7 +1857,10 @@ function App() {
           className="fixed inset-0 z-[240] grid place-items-center bg-black/75 backdrop-blur-md"
           role="dialog"
           aria-modal
-          onMouseDown={() => setAnalysisConfirm(null)}
+          onMouseDown={() => {
+            setAnalysisConfirm(null)
+            setOverwriteManualAnalysis(false)
+          }}
         >
           <div
             className="w-[min(540px,92vw)] rounded-2xl border border-white/[0.12] bg-[#0d111a]/[0.97] p-5 shadow-[0_24px_64px_rgba(0,0,0,0.75)] backdrop-blur-xl"
@@ -1867,13 +1898,33 @@ function App() {
               </div>
             ) : null}
 
+            {analysisConfirm.manualCount > 0 ? (
+              <label className="mt-3 flex cursor-pointer items-start gap-2.5 rounded-xl border border-amber-400/25 bg-amber-500/10 px-3 py-2.5 text-xs text-amber-100">
+                <input
+                  type="checkbox"
+                  className="mt-0.5 accent-amber-400"
+                  checked={overwriteManualAnalysis}
+                  onChange={(e) => setOverwriteManualAnalysis(e.target.checked)}
+                />
+                <span>
+                  {tr(
+                    `Затирать вручную расставленные данные (найдено треков с ручной разметкой: ${analysisConfirm.manualCount})`,
+                    `Overwrite manually edited data (tracks with manual markup: ${analysisConfirm.manualCount})`,
+                  )}
+                </span>
+              </label>
+            ) : null}
+
             <BpmRangeSelector value={bpmRange} onChange={setBpmRange} />
 
             <div className="mt-4 flex gap-2">
               <Button
                 variant="secondary"
                 className="flex-1"
-                onClick={() => setAnalysisConfirm(null)}
+                onClick={() => {
+                  setAnalysisConfirm(null)
+                  setOverwriteManualAnalysis(false)
+                }}
               >
                 {tr('Отмена', 'Cancel')}
               </Button>
@@ -1882,8 +1933,10 @@ function App() {
                   className="flex-1 bg-[rgb(var(--accent))] text-white hover:brightness-110"
                   onClick={() => {
                     const jobIds = analysisConfirm.jobIds
+                    const overwrite = overwriteManualAnalysis
                     setAnalysisConfirm(null)
-                    void runAnalysisForJobIds(jobIds, 'missingOnly')
+                    setOverwriteManualAnalysis(false)
+                    void runAnalysisForJobIds(jobIds, 'missingOnly', overwrite)
                   }}
                 >
                   {tr(`Анализировать (${analysisConfirm.total})`, `Analyze (${analysisConfirm.total})`)}
@@ -1895,8 +1948,10 @@ function App() {
                     className="flex-1"
                     onClick={() => {
                       const jobIds = analysisConfirm.jobIds
+                      const overwrite = overwriteManualAnalysis
                       setAnalysisConfirm(null)
-                      void runAnalysisForJobIds(jobIds, 'missingOnly')
+                      setOverwriteManualAnalysis(false)
+                      void runAnalysisForJobIds(jobIds, 'missingOnly', overwrite)
                     }}
                   >
                     {tr('Только не проанализированные', 'Missing only')}
@@ -1905,8 +1960,10 @@ function App() {
                     className="flex-1 bg-[rgb(var(--accent))] text-white hover:brightness-110"
                     onClick={() => {
                       const jobIds = analysisConfirm.jobIds
+                      const overwrite = overwriteManualAnalysis
                       setAnalysisConfirm(null)
-                      void runAnalysisForJobIds(jobIds, 'all')
+                      setOverwriteManualAnalysis(false)
+                      void runAnalysisForJobIds(jobIds, 'all', overwrite)
                     }}
                   >
                     {tr('Повторить всё', 'Re-analyze all')}
@@ -1917,8 +1974,10 @@ function App() {
                   className="flex-1 bg-[rgb(var(--accent))] text-white hover:brightness-110"
                   onClick={() => {
                     const jobIds = analysisConfirm.jobIds
+                    const overwrite = overwriteManualAnalysis
                     setAnalysisConfirm(null)
-                    void runAnalysisForJobIds(jobIds, 'all')
+                    setOverwriteManualAnalysis(false)
+                    void runAnalysisForJobIds(jobIds, 'all', overwrite)
                   }}
                 >
                   {tr('Провести повторный анализ', 'Re-analyze')}

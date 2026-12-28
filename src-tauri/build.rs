@@ -47,6 +47,9 @@ fn main() {
         "check_github_update",
         "download_and_open_update",
         "open_external_url",
+        "get_context_menu_enabled",
+        "set_context_menu_enabled",
+        "take_cli_launch_paths",
       ])),
   )
   .expect("failed to build tauri app");

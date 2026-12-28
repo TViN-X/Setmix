@@ -93,14 +93,46 @@ fn same_file(a: &Path, b: &Path) -> bool {
   }
 }
 
-/// Итоговый путь для конвертации: никогда не совпадает с исходником и не
-/// перезаписывает существующий файл (добавляет " (1)", " (2)" и т.д.).
-fn safe_convert_output_path(input_path: &Path, format: &str, output_dir: Option<&Path>) -> PathBuf {
+/// Итоговый путь для конвертации.
+/// При `overwrite == false` (по умолчанию) никогда не перезаписывает существующий файл.
+/// При `overwrite == true` разрешает атомарную перезапись целевого файла.
+fn resolve_convert_output_path(
+  input_path: &Path,
+  format: &str,
+  output_dir: Option<&Path>,
+  overwrite: bool,
+) -> PathBuf {
   let candidate = output_path(input_path, format, output_dir);
+  if overwrite {
+    return candidate;
+  }
   if same_file(&candidate, input_path) {
     return unique_path(candidate);
   }
   unique_path(candidate)
+}
+
+/// Атомарно заменяет `target` файлом `part_path`.
+/// Если `target` уже существует (например, при `overwrite = true` или конвертации в тот же формат),
+/// временно переименовывает его в `.bak`, чтобы при сбое вернуть исходник на место.
+fn publish_converted_file(part_path: &Path, target: &Path) -> Result<(), String> {
+  if !target.exists() {
+    return fs::rename(part_path, target)
+      .map_err(|e| format!("Не удалось сохранить результат '{}': {e}", target.display()));
+  }
+  let parent = target.parent().unwrap_or_else(|| Path::new("."));
+  let stem = target.file_stem().and_then(|s| s.to_str()).unwrap_or("output");
+  let ext = target.extension().and_then(|s| s.to_str()).unwrap_or("tmp");
+  let backup_path = parent.join(format!("{stem}.overwrite.bak.{ext}"));
+  remove_file_quiet(&backup_path);
+  fs::rename(target, &backup_path)
+    .map_err(|e| format!("Не удалось подготовить замену '{}': {e}", target.display()))?;
+  if let Err(e) = fs::rename(part_path, target) {
+    let _ = fs::rename(&backup_path, target);
+    return Err(format!("Не удалось сохранить результат '{}': {e}", target.display()));
+  }
+  remove_file_quiet(&backup_path);
+  Ok(())
 }
 
 fn remove_file_quiet(path: &Path) {
@@ -183,7 +215,12 @@ pub fn start_convert(app: AppHandle, job: ConvertJob, options: ConvertOptions) -
 
   let output_dir = options.output_dir.clone();
   let output_dir_path = output_dir.as_deref().map(Path::new);
-  let output_path = safe_convert_output_path(&input_path, &options.output_format, output_dir_path);
+  let output_path = resolve_convert_output_path(
+    &input_path,
+    &options.output_format,
+    output_dir_path,
+    options.overwrite,
+  );
   let part_path = part_output_path(&output_path);
   let job_id = job.job_id.clone();
   let format = options.output_format.clone();
@@ -329,15 +366,9 @@ pub fn start_convert(app: AppHandle, job: ConvertJob, options: ConvertOptions) -
 
     if status.success() {
       // Атомарно публикуем результат: недописанный .part не попадёт под итоговым именем.
-      if let Err(e) = fs::rename(&part_path, &output_path) {
+      if let Err(message) = publish_converted_file(&part_path, &output_path) {
         remove_file_quiet(&part_path);
-        emit_error(
-          &app,
-          ConvertErrorEvent {
-            job_id,
-            message: format!("Не удалось сохранить результат '{}': {e}", output_path.display()),
-          },
-        );
+        emit_error(&app, ConvertErrorEvent { job_id, message });
         return;
       }
       emit_done(
@@ -504,7 +535,7 @@ mod tests {
       let src = make_source_wav(&ffmpeg_bin, &dir);
       let src_hash_before = sha256_of(&src);
 
-      let out_path = safe_convert_output_path(&src, format, Some(&dir));
+      let out_path = resolve_convert_output_path(&src, format, Some(&dir), false);
       assert_eq!(out_path.extension().and_then(|e| e.to_str()), Some(ext), "расширение для {format}");
       let part_path = part_output_path(&out_path);
 
@@ -565,13 +596,13 @@ mod tests {
     let src = make_source_wav(&ffmpeg_bin, &dir);
     let src_hash_before = sha256_of(&src);
 
-    let out_path = safe_convert_output_path(&src, "wav", Some(&dir));
+    let out_path = resolve_convert_output_path(&src, "wav", Some(&dir), false);
     assert_ne!(out_path, src);
     assert_eq!(out_path.file_name().and_then(|n| n.to_str()), Some("Исходник (1).wav"));
 
     // Повторная конвертация не затирает уже существующий результат.
     fs::write(&out_path, b"existing").unwrap();
-    let out_path2 = safe_convert_output_path(&src, "wav", Some(&dir));
+    let out_path2 = resolve_convert_output_path(&src, "wav", Some(&dir), false);
     assert_eq!(out_path2.file_name().and_then(|n| n.to_str()), Some("Исходник (2).wav"));
 
     let part_path = part_output_path(&out_path2);

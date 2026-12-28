@@ -162,6 +162,9 @@ pub struct TrackAnalysis {
   pub features: Option<TrackFeatures>,
   #[serde(default)]
   pub sections: Vec<TrackSection>,
+  /// Флаг: разметка (сетка, секции, cue) сохранялась пользователем вручную.
+  #[serde(default)]
+  pub manual_edited: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2154,6 +2157,22 @@ pub fn analyze_samples(path: &str, samples: &[f32], sr: u32, file_size: u64, mod
   analyze_samples_with_hint(path, samples, sr, file_size, modified_ms, None)
 }
 
+/// Убирает паразитные сотые доли у автоопределённого BPM (например, 172.01 → 172.0).
+fn clean_detected_bpm(bpm: f64) -> f64 {
+  if !bpm.is_finite() || bpm <= 0.0 {
+    return bpm;
+  }
+  let nearest_int = bpm.round();
+  if (bpm - nearest_int).abs() <= 0.08 {
+    return nearest_int;
+  }
+  let nearest_half = (bpm * 2.0).round() / 2.0;
+  if (bpm - nearest_half).abs() <= 0.04 {
+    return nearest_half;
+  }
+  (bpm * 10.0).round() / 10.0
+}
+
 /// Как [`analyze_samples`], с необязательным BPM, диапазоном поиска и профилем анализа.
 pub fn analyze_samples_with_options(
   path: &str,
@@ -2170,7 +2189,7 @@ pub fn analyze_samples_with_options(
   let (range_min, range_max, _) = normalize_bpm_range(bpm_min, bpm_max);
   let use_high_bpm_directly = profile == "high_bpm" || (profile != "standard" && range_min >= 148.0);
 
-  let tempo = if use_high_bpm_directly {
+  let mut tempo = if use_high_bpm_directly {
     let (h_min, h_max) = if profile == "high_bpm" && bpm_min.is_none() && bpm_max.is_none() {
       (155.0, 195.0)
     } else {
@@ -2191,6 +2210,7 @@ pub fn analyze_samples_with_options(
       std_tempo
     }
   };
+  tempo.bpm = clean_detected_bpm(tempo.bpm);
   let waveform_bins = compute_waveform(samples, sr);
   let first_beat_ms = if tempo.bar_aligned {
     tempo.phase_ms
@@ -2272,7 +2292,7 @@ pub fn analyze_samples_with_options(
     duration_ms,
     sample_rate: sr,
     sample_count,
-    bpm: (tempo.bpm * 100.0).round() / 100.0,
+    bpm: clean_detected_bpm(tempo.bpm),
     first_beat_ms: (first_beat_ms * 10.0).round() / 10.0,
     main_cue_ms: None,
     hot_cues: empty_cues(),
@@ -2280,6 +2300,7 @@ pub fn analyze_samples_with_options(
     bins_per_second: BINS_PER_SECOND,
     features: Some(features),
     sections,
+    manual_edited: false,
   }
 }
 
@@ -3055,5 +3076,12 @@ mod tests {
     assert!(kinds.contains(&"breakdown"), "expected breakdown at bar 56..64 in {kinds:?}");
   }
 
-
+  #[test]
+  fn clean_detected_bpm_strips_hundredths() {
+    assert_eq!(clean_detected_bpm(172.01), 172.0);
+    assert_eq!(clean_detected_bpm(127.96), 128.0);
+    assert_eq!(clean_detected_bpm(124.52), 124.5);
+    assert_eq!(clean_detected_bpm(108.4), 108.4);
+    assert_eq!(clean_detected_bpm(97.33), 97.3);
+  }
 }

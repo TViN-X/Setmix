@@ -14,7 +14,11 @@ function sameTrack(a: Pick<Job, 'jobId' | 'inputPath'>, b: Pick<Job, 'jobId' | '
  * Управление плеером: <audio>, громкость (localStorage), перемотка,
  * очередь предыдущий/следующий, MediaSession-хоткеи.
  */
-export function usePlayer(jobs: Job[]) {
+export function usePlayer(jobs: Job[], options?: { disableAutoAdvance?: boolean }) {
+  const disableAutoAdvanceRef = useRef(Boolean(options?.disableAutoAdvance))
+  useEffect(() => {
+    disableAutoAdvanceRef.current = Boolean(options?.disableAutoAdvance)
+  }, [options?.disableAutoAdvance])
   const jobsRef = useRef(jobs)
   const [playingJob, setPlayingJob] = useState<Job | null>(null)
   const playingJobRef = useRef<Job | null>(playingJob)
@@ -251,6 +255,11 @@ export function usePlayer(jobs: Job[]) {
         setPlayingJob(null)
         return
       }
+      if (disableAutoAdvanceRef.current) {
+        isAudioPausedRef.current = true
+        setIsAudioPaused(true)
+        return
+      }
       const idx = list.findIndex((j) => j.jobId === pj.jobId)
       if (idx >= 0 && idx < list.length - 1) {
         setPlayingJob(list[idx + 1]!)
@@ -310,11 +319,25 @@ export function usePlayer(jobs: Job[]) {
       reloadCurrentStream()
     }
     const onDurationChange = () => setAudioDuration(el.duration)
+    const onPlay = () => {
+      if (loadedTrackKeyRef.current) {
+        isAudioPausedRef.current = false
+        setIsAudioPaused(false)
+      }
+    }
+    const onPause = () => {
+      if (loadedTrackKeyRef.current && !el.ended) {
+        isAudioPausedRef.current = true
+        setIsAudioPaused(true)
+      }
+    }
     el.addEventListener('ended', onEnded)
     el.addEventListener('timeupdate', onTimeUpdate)
     el.addEventListener('loadedmetadata', onLoadedMetadata)
     el.addEventListener('durationchange', onDurationChange)
     el.addEventListener('error', onError)
+    el.addEventListener('play', onPlay)
+    el.addEventListener('pause', onPause)
     window.addEventListener('setmix:file-updated', onFileUpdated)
     return () => {
       el.removeEventListener('ended', onEnded)
@@ -322,6 +345,8 @@ export function usePlayer(jobs: Job[]) {
       el.removeEventListener('loadedmetadata', onLoadedMetadata)
       el.removeEventListener('durationchange', onDurationChange)
       el.removeEventListener('error', onError)
+      el.removeEventListener('play', onPlay)
+      el.removeEventListener('pause', onPause)
       window.removeEventListener('setmix:file-updated', onFileUpdated)
     }
   }, [])
@@ -447,6 +472,15 @@ export function usePlayer(jobs: Job[]) {
     setIsAudioPaused(!playing)
   }, [])
 
+  /** Готовит трек в общем <audio> на паузе (если этот же трек уже открыт — ничего не прерываем). */
+  const prepareJobPaused = useCallback((job: Job) => {
+    const cur = playingJobRef.current
+    if (cur && sameTrack(cur, job)) return
+    isAudioPausedRef.current = true
+    setIsAudioPaused(true)
+    setPlayingJob(job)
+  }, [])
+
   return {
     audioRef,
     playingJob,
@@ -472,6 +506,7 @@ export function usePlayer(jobs: Job[]) {
     togglePause,
     auditionTransition,
     resumeJobAt,
+    prepareJobPaused,
     auditioningPairId,
   }
 }

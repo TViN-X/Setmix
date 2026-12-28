@@ -1541,6 +1541,7 @@ mod tests {
       bins_per_second: 150,
       features: None,
       sections: Vec::new(),
+      manual_edited: false,
     };
     let engine = engine_analysis(&analysis, 44100).expect("analysis");
     assert_eq!(engine.sample_count, 88_200);
