@@ -3078,7 +3078,7 @@ function App() {
           }}
         >
           <div
-            className="w-[min(480px,92vw)] rounded-2xl border border-white/[0.12] bg-[#0d111a]/[0.97] p-5 shadow-[0_24px_64px_rgba(0,0,0,0.75)] backdrop-blur-xl"
+            className="w-[min(560px,94vw)] rounded-2xl border border-white/[0.12] bg-[#0d111a]/[0.97] p-5 shadow-[0_24px_64px_rgba(0,0,0,0.75)] backdrop-blur-xl"
             onMouseDown={(e) => e.stopPropagation()}
           >
             <div className="flex items-start justify-between gap-3">
@@ -3158,22 +3158,22 @@ function App() {
               ) : null}
             </div>
 
-            <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
+            <div className="mt-4 flex flex-nowrap items-center justify-between gap-2">
               <button
                 type="button"
                 onClick={() => void openExternalUrl(updateInfo?.releaseUrl || GITHUB_RELEASES_URL)}
-                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-white/12 bg-white/[0.04] px-3 text-xs font-medium text-white/75 transition hover:bg-white/10 hover:text-white"
+                className="inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-white/12 bg-white/[0.04] px-3 text-xs font-medium text-white/75 transition hover:bg-white/10 hover:text-white"
               >
                 <ExternalLink className="h-3.5 w-3.5" />
                 {tr('Открыть GitHub', 'Open GitHub')}
               </button>
 
-              <div className="flex items-center gap-2">
+              <div className="flex shrink-0 flex-nowrap items-center gap-2">
                 <button
                   type="button"
                   disabled={updateChecking || updateDownloading}
                   onClick={() => void handleCheckUpdate(false)}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-white/12 bg-white/[0.04] px-3 text-xs font-medium text-white/80 transition hover:bg-white/10 hover:text-white disabled:opacity-40"
+                  className="inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-white/12 bg-white/[0.04] px-3 text-xs font-medium text-white/80 transition hover:bg-white/10 hover:text-white disabled:opacity-40"
                 >
                   <RefreshCw className={cn('h-3.5 w-3.5', updateChecking && 'animate-spin')} />
                   {tr('Проверить', 'Check')}
@@ -3183,7 +3183,7 @@ function App() {
                     type="button"
                     disabled={updateDownloading}
                     onClick={() => void handleDownloadUpdate()}
-                    className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-gradient-to-r from-emerald-500 to-sky-500 px-3.5 text-xs font-semibold text-white transition hover:brightness-110 disabled:opacity-50"
+                    className="inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-gradient-to-r from-emerald-500 to-sky-500 px-3.5 text-xs font-semibold text-white transition hover:brightness-110 disabled:opacity-50"
                   >
                     <Download className="h-3.5 w-3.5" />
                     {updateDownloading
