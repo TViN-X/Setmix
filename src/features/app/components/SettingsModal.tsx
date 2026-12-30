@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
-import { Database, Download, Monitor, Moon, Palette, Plug, RefreshCw, Settings, SlidersHorizontal, Sparkles, Sun, Trash2, Upload, X } from 'lucide-react'
+import { Coffee, Database, Download, Monitor, Moon, Palette, Plug, RefreshCw, Settings, SlidersHorizontal, Sparkles, Sun, Trash2, Upload, X } from 'lucide-react'
 import { APP_VERSION } from '../../../lib/tauri-updater'
 import { useAppearance, type AppTheme, type WaveformTheme } from '../../../lib/appearance'
 import { cn } from '../../../lib/cn'
@@ -15,6 +15,7 @@ type SettingsModalProps = {
   onClearLibrary: () => Promise<void>
   onDatabaseRestored: () => Promise<void>
   onRestartTour?: () => void
+  onOpenSupport?: () => void
   onCheckUpdates?: () => void
   latestVersion?: string | null
   hasUpdate?: boolean
@@ -28,6 +29,7 @@ export function SettingsModal({
   onClearLibrary,
   onDatabaseRestored,
   onRestartTour,
+  onOpenSupport,
   onCheckUpdates,
   latestVersion = null,
   hasUpdate = false,
@@ -555,28 +557,43 @@ export function SettingsModal({
               v{APP_VERSION}
             </span>
           </div>
-          {onCheckUpdates ? (
-            <button
-              type="button"
-              onClick={() => {
-                onClose()
-                onCheckUpdates()
-              }}
-              className={cn(
-                'inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition',
-                hasUpdate
-                  ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
-                  : 'border-white/12 bg-white/[0.05] text-white/80 hover:bg-white/10 hover:text-white',
-              )}
-            >
-              <RefreshCw className="h-3.5 w-3.5" />
-              <span>
-                {hasUpdate && latestVersion
-                  ? tr(`Обновить до v${latestVersion}`, `Update to v${latestVersion}`)
-                  : tr('Проверить обновления', 'Check for updates')}
-              </span>
-            </button>
-          ) : null}
+          <div className="flex items-center gap-2">
+            {onOpenSupport ? (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose()
+                  onOpenSupport()
+                }}
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-amber-400/25 bg-amber-500/[0.08] px-3 text-xs font-medium text-amber-200/90 transition hover:border-amber-400/45 hover:bg-amber-500/15 hover:text-amber-100"
+              >
+                <Coffee className="h-3.5 w-3.5" />
+                <span>{tr('Угостить кофе', 'Buy me a coffee')}</span>
+              </button>
+            ) : null}
+            {onCheckUpdates ? (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose()
+                  onCheckUpdates()
+                }}
+                className={cn(
+                  'inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition',
+                  hasUpdate
+                    ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
+                    : 'border-white/12 bg-white/[0.05] text-white/80 hover:bg-white/10 hover:text-white',
+                )}
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                <span>
+                  {hasUpdate && latestVersion
+                    ? tr(`Обновить до v${latestVersion}`, `Update to v${latestVersion}`)
+                    : tr('Проверить обновления', 'Check for updates')}
+                </span>
+              </button>
+            ) : null}
+          </div>
         </div>
       </div>
     </div>

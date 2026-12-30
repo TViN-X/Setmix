@@ -196,7 +196,7 @@ export function moveSectionEdge(
     } else {
       const minDur = Math.min(MIN_SECTION_MS, Math.max(0, sec.endMs))
       startMs = Math.min(Math.max(targetMs, 0), Math.max(0, sec.endMs - minDur))
-      startBar = barMs > 0 ? Math.min(endBar - 1, Math.round((startMs - firstBeatMs) / barMs)) : sec.startBar
+      startBar = barMs > 0 ? Math.max(0, Math.min(endBar - 1, Math.round((startMs - firstBeatMs) / barMs))) : sec.startBar
     }
     const rounded = Math.round(startMs * 10) / 10
     if (Math.abs(rounded - sec.startMs) < 0.05) return sections
@@ -278,7 +278,7 @@ export function alignSectionsToGrid(
   return sections.map((sec, i) => {
     const startMs = boundaries[i]!
     const endMs = boundaries[i + 1]!
-    const startBar = Math.round((startMs - nextFirstBeatMs) / barMs)
+    const startBar = Math.max(0, Math.round((startMs - nextFirstBeatMs) / barMs))
     const bars = Math.max(1, Math.round((endMs - startMs) / barMs))
     return { ...sec, startMs, endMs, startBar, bars }
   })

@@ -7,11 +7,13 @@ use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 
 const GITHUB_REPO: &str = "TViN-X/Setmix";
 const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+static UPDATE_CANCELLED: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -166,6 +168,7 @@ pub async fn check_github_update() -> Result<UpdateInfo, String> {
   tauri::async_runtime::spawn_blocking(move || -> Result<UpdateInfo, String> {
     let url = format!("https://api.github.com/repos/{GITHUB_REPO}/releases/latest");
     let client = reqwest::blocking::Client::builder()
+      .connect_timeout(Duration::from_secs(10))
       .timeout(Duration::from_secs(15))
       .build()
       .map_err(|e| format!("HTTP client error: {e}"))?;
@@ -309,11 +312,17 @@ Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue\r\n
 }
 
 #[tauri::command]
+pub fn cancel_update_download() {
+  UPDATE_CANCELLED.store(true, Ordering::SeqCst);
+}
+
+#[tauri::command]
 pub async fn download_and_open_update(
   app: AppHandle,
   download_url: String,
   asset_name: String,
 ) -> Result<String, String> {
+  UPDATE_CANCELLED.store(false, Ordering::SeqCst);
   let allowed_prefix_gh = format!("https://github.com/{GITHUB_REPO}/");
   if !download_url.starts_with(&allowed_prefix_gh)
     && !download_url.starts_with("https://objects.githubusercontent.com/")
@@ -329,6 +338,7 @@ pub async fn download_and_open_update(
     let dest = dir.join(&safe_name);
 
     let client = reqwest::blocking::Client::builder()
+      .connect_timeout(Duration::from_secs(15))
       .timeout(Duration::from_secs(300))
       .build()
       .map_err(|e| format!("HTTP client error: {e}"))?;
@@ -338,6 +348,10 @@ pub async fn download_and_open_update(
       .header("User-Agent", format!("Setmix/{CURRENT_VERSION}"))
       .send()
       .map_err(|e| format!("Ошибка загрузки обновления: {e}"))?;
+
+    if UPDATE_CANCELLED.load(Ordering::SeqCst) {
+      return Err("Загрузка обновления отменена".into());
+    }
 
     if !resp.status().is_success() {
       return Err(format!("Ошибка загрузки: HTTP {}", resp.status().as_u16()));
@@ -350,6 +364,11 @@ pub async fn download_and_open_update(
     let mut last_emit: u64 = 0;
 
     loop {
+      if UPDATE_CANCELLED.load(Ordering::SeqCst) {
+        drop(file);
+        let _ = fs::remove_file(&dest);
+        return Err("Загрузка обновления отменена".into());
+      }
       let n = resp
         .read(&mut buf)
         .map_err(|e| format!("Ошибка чтения потока загрузки: {e}"))?;
@@ -378,6 +397,10 @@ pub async fn download_and_open_update(
     }
 
     drop(file);
+    if UPDATE_CANCELLED.load(Ordering::SeqCst) {
+      let _ = fs::remove_file(&dest);
+      return Err("Загрузка обновления отменена".into());
+    }
     let _ = app.emit(
       "update://progress",
       UpdateProgressEvent {
@@ -412,9 +435,10 @@ pub async fn download_and_open_update(
 
 #[tauri::command]
 pub fn open_external_url(url: String) -> Result<(), String> {
-  let allowed = format!("https://github.com/{GITHUB_REPO}");
-  if !url.starts_with(&allowed) {
-    return Err("Разрешены только ссылки на репозиторий Setmix".into());
+  let allowed_gh = format!("https://github.com/{GITHUB_REPO}");
+  let allowed_donate = "https://pay.cloudtips.ru/p/d0ada6de";
+  if !url.starts_with(&allowed_gh) && url != allowed_donate {
+    return Err("Разрешены только ссылки на репозиторий Setmix и страницу поддержки".into());
   }
   open_path_or_url(&url)
 }

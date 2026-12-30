@@ -10,6 +10,7 @@
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-6366f1?style=flat-square)](https://github.com/TViN-X/Setmix/releases)
 [![Tauri](https://img.shields.io/badge/Tauri-2.x-24c8db?style=flat-square&logo=tauri&logoColor=white)](https://tauri.app/)
 [![React](https://img.shields.io/badge/React-19-38bdf8?style=flat-square&logo=react&logoColor=white)](https://react.dev/)
+[![Support](https://img.shields.io/badge/CloudTips-%E2%98%95%20Buy%20me%20a%20coffee-f59e0b?style=flat-square)](https://pay.cloudtips.ru/p/d0ada6de)
 
 [Русский](#-русский) • [English](#-english) • [Download](#-download)
 
@@ -127,3 +128,17 @@ npm run tauri:build
 ```
 
 > Requirements: Node.js 20+, Rust (stable), and Tauri v2 platform dependencies.
+
+---
+
+## ☕ Support / Поддержать проект
+
+If **Setmix** saves you time preparing DJ sets, you can optionally buy me a coffee via **CloudTips** (СБП / card):
+
+<p align="center">
+  <a href="https://pay.cloudtips.ru/p/d0ada6de">
+    <img src="public/cloudtips-qr.png" alt="CloudTips QR Code" width="160" />
+  </a>
+  <br />
+  <a href="https://pay.cloudtips.ru/p/d0ada6de">pay.cloudtips.ru/p/d0ada6de</a>
+</p>

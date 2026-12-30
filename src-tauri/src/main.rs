@@ -88,6 +88,7 @@ fn main() {
       set_builder::build_set,
       updater::check_github_update,
       updater::download_and_open_update,
+      updater::cancel_update_download,
       updater::open_external_url,
       shell_integration::get_context_menu_enabled,
       shell_integration::set_context_menu_enabled,

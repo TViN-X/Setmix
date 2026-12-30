@@ -2,9 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
-import { CheckCircle2, Download, ExternalLink, FileAudio, FolderSearch, Keyboard, RefreshCw, Settings, X } from 'lucide-react'
+import { CheckCircle2, Coffee, Download, ExternalLink, FileAudio, FolderSearch, Keyboard, RefreshCw, Settings, X } from 'lucide-react'
 import { SettingsModal } from './features/app/components/SettingsModal'
 import { ShortcutsModal } from './features/app/components/ShortcutsModal'
+import { SupportModal } from './features/app/components/SupportModal'
 import { Button } from './components/ui/button'
 import { AppSelect } from './components/ui/select'
 import { AppProgress } from './components/ui/progress'
@@ -35,6 +36,7 @@ import { basename } from './lib/path'
 import {
   APP_VERSION,
   GITHUB_RELEASES_URL,
+  cancelUpdateDownload,
   checkGithubUpdate,
   downloadAndOpenUpdate,
   listenUpdateProgress,
@@ -145,19 +147,33 @@ function App() {
     }
   }, [updateDownloading])
 
+  const updateCancelSeqRef = useRef(0)
+  const handleCancelUpdateDownload = useCallback(() => {
+    updateCancelSeqRef.current += 1
+    void cancelUpdateDownload().catch(() => {})
+    setUpdateDownloading(false)
+    setUpdateProgress(null)
+    setUpdateError(tr('Загрузка обновления отменена', 'Update download cancelled'))
+  }, [tr])
+
   const handleDownloadUpdate = useCallback(async () => {
     if (!updateInfo?.downloadUrl || !updateInfo.assetName || updateDownloading) return
+    const seq = ++updateCancelSeqRef.current
     setUpdateDownloading(true)
     setUpdateError(null)
     setUpdateDownloadedPath(null)
     setUpdateProgress({ downloaded: 0, total: updateInfo.assetSize, percent: 0 })
     try {
       const path = await downloadAndOpenUpdate(updateInfo.downloadUrl, updateInfo.assetName)
+      if (seq !== updateCancelSeqRef.current) return
       setUpdateDownloadedPath(path)
     } catch (e) {
+      if (seq !== updateCancelSeqRef.current) return
       setUpdateError(e instanceof Error ? e.message : String(e))
     } finally {
-      setUpdateDownloading(false)
+      if (seq === updateCancelSeqRef.current) {
+        setUpdateDownloading(false)
+      }
     }
   }, [updateInfo, updateDownloading])
 
@@ -191,6 +207,7 @@ function App() {
   const [newTracksAnalyzePrompt, setNewTracksAnalyzePrompt] = useState<{ jobIds: string[]; count: number } | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
+  const [supportOpen, setSupportOpen] = useState(false)
   const [onboardingState, setOnboardingState] = useState<OnboardingState>(() => readOnboardingState())
   const [onboardingPhase, setOnboardingPhase] = useState<OnboardingPhase | null>(null)
   const completeOnboardingPhase = useCallback((phase: OnboardingPhase) => {
@@ -1864,6 +1881,17 @@ function App() {
               <div className="relative z-30 ml-auto flex shrink-0 items-center gap-1">
                 <button
                   type="button"
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onClick={() => setSupportOpen(true)}
+                  className="mr-0.5 grid h-7 w-7 place-items-center rounded-lg border border-amber-400/20 bg-amber-500/[0.06] text-amber-300/80 transition hover:border-amber-400/45 hover:bg-amber-500/15 hover:text-amber-200"
+                  title={tr('Угостить автора кофе', 'Buy me a coffee')}
+                  aria-label={tr('Поддержать проект', 'Support the project')}
+                >
+                  <Coffee className="h-3.5 w-3.5" />
+                </button>
+
+                <button
+                  type="button"
                   data-tour="updates"
                   onMouseDown={(e) => e.stopPropagation()}
                   onClick={() => {
@@ -3033,6 +3061,7 @@ function App() {
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
         onRestartTour={restartOnboardingTour}
+        onOpenSupport={() => setSupportOpen(true)}
         hasUpdate={Boolean(updateInfo?.hasUpdate)}
         latestVersion={updateInfo?.latestVersion ?? null}
         onCheckUpdates={() => {
@@ -3074,7 +3103,8 @@ function App() {
           role="dialog"
           aria-modal="true"
           onMouseDown={() => {
-            if (!updateDownloading) setUpdateModalOpen(false)
+            if (updateDownloading) handleCancelUpdateDownload()
+            setUpdateModalOpen(false)
           }}
         >
           <div
@@ -3092,9 +3122,11 @@ function App() {
               </div>
               <button
                 type="button"
-                disabled={updateDownloading}
-                onClick={() => setUpdateModalOpen(false)}
-                className="grid h-7 w-7 place-items-center rounded-lg text-white/50 transition hover:bg-white/10 hover:text-white disabled:opacity-40"
+                onClick={() => {
+                  if (updateDownloading) handleCancelUpdateDownload()
+                  setUpdateModalOpen(false)
+                }}
+                className="grid h-7 w-7 place-items-center rounded-lg text-white/50 transition hover:bg-white/10 hover:text-white"
                 aria-label={tr('Закрыть', 'Close')}
               >
                 <X className="h-4 w-4" />
@@ -3178,17 +3210,23 @@ function App() {
                   <RefreshCw className={cn('h-3.5 w-3.5', updateChecking && 'animate-spin')} />
                   {tr('Проверить', 'Check')}
                 </button>
-                {updateInfo?.hasUpdate && updateInfo.downloadUrl && updateInfo.assetName ? (
+                {updateDownloading ? (
                   <button
                     type="button"
-                    disabled={updateDownloading}
+                    onClick={handleCancelUpdateDownload}
+                    className="inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-red-400/40 bg-red-500/15 px-3.5 text-xs font-semibold text-red-200 transition hover:bg-red-500/25"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                    {tr('Отменить', 'Cancel')}
+                  </button>
+                ) : updateInfo?.hasUpdate && updateInfo.downloadUrl && updateInfo.assetName ? (
+                  <button
+                    type="button"
                     onClick={() => void handleDownloadUpdate()}
-                    className="inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-gradient-to-r from-emerald-500 to-sky-500 px-3.5 text-xs font-semibold text-white transition hover:brightness-110 disabled:opacity-50"
+                    className="inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-gradient-to-r from-emerald-500 to-sky-500 px-3.5 text-xs font-semibold text-white transition hover:brightness-110"
                   >
                     <Download className="h-3.5 w-3.5" />
-                    {updateDownloading
-                      ? tr('Обновление…', 'Updating…')
-                      : tr('Обновить и перезапустить', 'Update & restart')}
+                    {tr('Обновить и перезапустить', 'Update & restart')}
                   </button>
                 ) : null}
               </div>
@@ -3198,6 +3236,8 @@ function App() {
       ) : null}
 
       <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+
+      <SupportModal open={supportOpen} onClose={() => setSupportOpen(false)} />
 
       {relinkTargets ? (
         <div

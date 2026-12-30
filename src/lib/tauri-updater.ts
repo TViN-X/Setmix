@@ -32,6 +32,10 @@ export async function downloadAndOpenUpdate(downloadUrl: string, assetName: stri
   return invoke<string>('download_and_open_update', { downloadUrl, assetName })
 }
 
+export async function cancelUpdateDownload(): Promise<void> {
+  return invoke<void>('cancel_update_download')
+}
+
 export async function openExternalUrl(url: string): Promise<void> {
   return invoke<void>('open_external_url', { url })
 }
