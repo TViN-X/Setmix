@@ -2185,6 +2185,39 @@ pub fn analyze_samples_with_options(
   bpm_max: Option<f64>,
   analysis_profile: Option<&str>,
 ) -> TrackAnalysis {
+  analyze_samples_with_fixed_grid(
+    path,
+    samples,
+    sr,
+    file_size,
+    modified_ms,
+    bpm_hint,
+    bpm_min,
+    bpm_max,
+    analysis_profile,
+    None,
+    None,
+  )
+}
+
+/// Как [`analyze_samples_with_options`], с возможностью зафиксировать вручную
+/// выставленную сетку (`fixed_bpm` и/или `fixed_first_beat_ms`), чтобы пересчёт
+/// структуры и фич шёл строго под текущую сетку пользователя.
+#[allow(clippy::too_many_arguments)]
+pub fn analyze_samples_with_fixed_grid(
+  path: &str,
+  samples: &[f32],
+  sr: u32,
+  file_size: u64,
+  modified_ms: u64,
+  bpm_hint: Option<f64>,
+  bpm_min: Option<f64>,
+  bpm_max: Option<f64>,
+  analysis_profile: Option<&str>,
+  fixed_bpm: Option<f64>,
+  fixed_first_beat_ms: Option<f64>,
+) -> TrackAnalysis {
+  let effective_hint = fixed_bpm.filter(|v| v.is_finite() && *v > 0.0).or(bpm_hint);
   let profile = analysis_profile.unwrap_or("auto");
   let (range_min, range_max, _) = normalize_bpm_range(bpm_min, bpm_max);
   let use_high_bpm_directly = profile == "high_bpm" || (profile != "standard" && range_min >= 148.0);
@@ -2195,9 +2228,9 @@ pub fn analyze_samples_with_options(
     } else {
       (range_min, range_max)
     };
-    detect_high_bpm_tempo_and_phase(samples, sr, bpm_hint, h_min, h_max)
+    detect_high_bpm_tempo_and_phase(samples, sr, effective_hint, h_min, h_max)
   } else {
-    let std_tempo = detect_tempo_and_phase(samples, sr, bpm_hint, bpm_min, bpm_max);
+    let std_tempo = detect_tempo_and_phase(samples, sr, effective_hint, bpm_min, bpm_max);
     if profile != "standard" && std_tempo.bpm >= 152.0 {
       detect_high_bpm_tempo_and_phase(
         samples,
@@ -2210,9 +2243,16 @@ pub fn analyze_samples_with_options(
       std_tempo
     }
   };
-  tempo.bpm = clean_detected_bpm(tempo.bpm);
+  let final_bpm = if let Some(b) = fixed_bpm.filter(|v| v.is_finite() && *v > 0.0) {
+    (b * 100.0).round() / 100.0
+  } else {
+    clean_detected_bpm(tempo.bpm)
+  };
+  tempo.bpm = final_bpm;
   let waveform_bins = compute_waveform(samples, sr);
-  let first_beat_ms = if tempo.bar_aligned {
+  let first_beat_ms = if let Some(fb) = fixed_first_beat_ms.filter(|v| v.is_finite()) {
+    fb
+  } else if tempo.bar_aligned {
     tempo.phase_ms
   } else {
     let bar_offset = detect_downbeat_offset(
@@ -2292,7 +2332,7 @@ pub fn analyze_samples_with_options(
     duration_ms,
     sample_rate: sr,
     sample_count,
-    bpm: clean_detected_bpm(tempo.bpm),
+    bpm: final_bpm,
     first_beat_ms: (first_beat_ms * 10.0).round() / 10.0,
     main_cue_ms: None,
     hot_cues: empty_cues(),
@@ -2333,6 +2373,8 @@ pub async fn analyze_track(
   bpm_min: Option<f64>,
   bpm_max: Option<f64>,
   analysis_profile: Option<String>,
+  fixed_bpm: Option<f64>,
+  fixed_first_beat_ms: Option<f64>,
 ) -> Result<TrackAnalysis, String> {
   let dir = analysis_dir(&app)?;
   if !force.unwrap_or(false) {
@@ -2373,7 +2415,7 @@ pub async fn analyze_track(
         cache.insert(norm_cache_key(&path), packed_key);
       }
     }
-    let analysis = analyze_samples_with_options(
+    let analysis = analyze_samples_with_fixed_grid(
       &path,
       &samples,
       sr,
@@ -2383,6 +2425,8 @@ pub async fn analyze_track(
       bpm_min,
       bpm_max,
       analysis_profile.as_deref(),
+      fixed_bpm,
+      fixed_first_beat_ms,
     );
     write_analysis(&dir, &analysis)?;
     Ok(analysis)

@@ -260,6 +260,13 @@ export function SmartSearchBar({
                   const title =
                     [track.artist, track.title].filter(Boolean).join(' — ') || track.name
                   const ctxLabel = track.playlistNames[0] ?? (track.inDraft ? tr('Черновик', 'Draft') : '')
+                  const allLocations = [
+                    ...track.playlistNames,
+                    ...(track.inDraft ? [tr('Черновик', 'Draft')] : []),
+                  ]
+                  const locationTooltip = allLocations.length > 0
+                    ? `${tr('Находится в', 'Located in')}: ${allLocations.join(', ')}`
+                    : track.path
                   return (
                     <div
                       key={track.key}
@@ -267,6 +274,7 @@ export function SmartSearchBar({
                     >
                       <button
                         type="button"
+                        title={locationTooltip}
                         onClick={() => {
                           onOpenTrackInContext(track)
                           setOpen(false)

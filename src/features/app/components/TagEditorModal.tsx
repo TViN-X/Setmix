@@ -4,6 +4,7 @@ import { ImagePlus, LoaderCircle, PenLine, RefreshCw, Star, Trash2, X } from 'lu
 import { Button } from '../../../components/ui/button'
 import { pickCoverImage } from '../../../lib/tauri-dialog'
 import { STATIC_GENRES } from '../constants'
+import { matchesWithLayout } from '../../search/smart-search'
 import { useI18n } from '../../../lib/i18n'
 import type { TagEditorFormState } from '../types'
 
@@ -236,7 +237,7 @@ export function TagEditorModal({
                     {(() => {
                       const q = tagForm.genre.trim().toLowerCase()
                       const base =
-                        genreFilterActive && q ? STATIC_GENRES.filter((g) => g.toLowerCase().includes(q)) : STATIC_GENRES
+                        genreFilterActive && q ? STATIC_GENRES.filter((g) => matchesWithLayout(g, q)) : STATIC_GENRES
                       const typed = tagForm.genre.trim()
                       const typedNorm = typed.toLowerCase()
                       const hasTypedInBase = typedNorm.length > 0 && base.some((g) => g.toLowerCase() === typedNorm)

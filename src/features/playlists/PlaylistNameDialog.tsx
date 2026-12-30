@@ -1,7 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
 import { LoaderCircle, X } from 'lucide-react'
 import { Button } from '../../components/ui/button'
-import { MAX_PLAYLIST_NAME_LENGTH, normalizePlaylistName, validatePlaylistName } from './playlists'
+import {
+  MAX_PLAYLIST_NAME_LENGTH,
+  normalizePlaylistName,
+  validatePlaylistName,
+  type PlaylistGroup,
+} from './playlists'
 import { useI18n } from '../../lib/i18n'
 
 type PlaylistNameDialogProps = {
@@ -10,9 +15,11 @@ type PlaylistNameDialogProps = {
   description?: string
   initialName: string
   confirmLabel: string
+  groups?: PlaylistGroup[]
+  initialGroupId?: string | null
   onCancel: () => void
   /** Возвращает текст ошибки или null, если сет успешно сохранён. */
-  onSubmit: (name: string) => Promise<string | null>
+  onSubmit: (name: string, groupId: string | null) => Promise<string | null>
 }
 
 /** Диалог ввода названия сета: используется для сохранения нового сета. */
@@ -22,11 +29,14 @@ export function PlaylistNameDialog({
   description,
   initialName,
   confirmLabel,
+  groups = [],
+  initialGroupId = null,
   onCancel,
   onSubmit,
 }: PlaylistNameDialogProps) {
   const { tr, locale } = useI18n()
   const [name, setName] = useState(initialName)
+  const [groupId, setGroupId] = useState<string>(initialGroupId ?? '')
   const [error, setError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
@@ -34,6 +44,7 @@ export function PlaylistNameDialog({
   useEffect(() => {
     if (!open) return
     setName(initialName)
+    setGroupId(initialGroupId ?? '')
     setError(null)
     setSubmitting(false)
     const timer = window.setTimeout(() => {
@@ -41,7 +52,7 @@ export function PlaylistNameDialog({
       inputRef.current?.select()
     }, 0)
     return () => window.clearTimeout(timer)
-  }, [open, initialName])
+  }, [open, initialName, initialGroupId])
 
   if (!open) return null
 
@@ -56,7 +67,7 @@ export function PlaylistNameDialog({
     setSubmitting(true)
     setError(null)
     try {
-      const err = await onSubmit(normalizePlaylistName(name))
+      const err = await onSubmit(normalizePlaylistName(name), groupId || null)
       if (err) setError(err)
     } catch (e) {
       setError(String(e))
@@ -136,6 +147,37 @@ export function PlaylistNameDialog({
             <span className="shrink-0 tabular-nums text-[rgb(var(--muted))]">
               {normalizePlaylistName(name).length}/{MAX_PLAYLIST_NAME_LENGTH}
             </span>
+          </div>
+
+          <div className="mt-3.5">
+            <label
+              className="text-xs font-medium text-[rgb(var(--muted))]"
+              htmlFor="playlist-group-select"
+            >
+              {tr('Группа плейлистов', 'Playlist group')}
+            </label>
+            <select
+              id="playlist-group-select"
+              value={groupId}
+              onChange={(e) => setGroupId(e.target.value)}
+              disabled={submitting}
+              className="mt-1.5 h-10 w-full rounded-xl border border-[rgb(var(--border))]/70 bg-[#0b1019] px-3 text-sm text-[rgb(var(--fg))] outline-none transition focus:border-[rgb(var(--accent))]/70 focus:ring-2 focus:ring-[rgb(var(--accent))]/25 disabled:opacity-60"
+            >
+              <option value="">{tr('Без группы', 'No group')}</option>
+              {groups.map((g) => (
+                <option key={g.id} value={g.id}>
+                  {g.name}
+                </option>
+              ))}
+            </select>
+            {groups.length === 0 ? (
+              <div className="mt-1 text-[11px] text-[rgb(var(--muted))]/80">
+                {tr(
+                  'Создать группу (например, «Техно») можно в разделе «Плейлисты» слева.',
+                  'You can create a group (e.g. “Techno”) in the Playlists section on the left.',
+                )}
+              </div>
+            ) : null}
           </div>
 
           <div className="mt-5 flex gap-2">

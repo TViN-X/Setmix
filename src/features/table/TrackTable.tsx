@@ -1,9 +1,12 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Activity,
+  ArrowDown,
+  ArrowUp,
   Check,
   FilePlus2,
   FolderOpen,
+  FolderSearch,
   HardDriveDownload,
   ListMusic,
   ListPlus,
@@ -12,14 +15,18 @@ import {
   Play,
   RefreshCw,
   Save,
+  Search,
   SlidersHorizontal,
   Sparkles,
   Star,
   Tag,
   Trash2,
   Wand2,
+  X,
 } from 'lucide-react'
 import { Button } from '../../components/ui/button'
+import { useAppearance } from '../../lib/appearance'
+import { matchesWithLayout } from '../search/smart-search'
 import { cn } from '../../lib/cn'
 import { formatBytes, formatDuration } from '../../lib/format'
 import { useI18n } from '../../lib/i18n'
@@ -70,6 +77,7 @@ type TrackTableProps = {
   onCreateSetFromJobs?: (jobs: Job[]) => void
   onEditGenreForJobs?: (jobs: Job[]) => void
   onRemoveJob: (jobId: string) => void
+  onRelinkTracks?: (targets: Job[]) => void
   onToggleRowPlayback: (job: Job) => void
   onPlayRow: (job: Job) => void
   persistRatingForJob: (job: Job, star: number, e: React.MouseEvent) => Promise<void>
@@ -132,6 +140,7 @@ export function TrackTable({
   onCreateSetFromJobs,
   onEditGenreForJobs,
   onRemoveJob,
+  onRelinkTracks,
   onToggleRowPlayback,
   onPlayRow,
   persistRatingForJob,
@@ -156,6 +165,7 @@ export function TrackTable({
   onOpenBeatGridEditor,
 }: TrackTableProps) {
   const { tr } = useI18n()
+  const { trackRowLayout, showTrackGenre } = useAppearance()
   const [showTransitions, setShowTransitions] = useState(true)
   const tableContainerRef = useRef<HTMLDivElement>(null)
   const didTableDragRef = useRef(false)
@@ -177,6 +187,77 @@ export function TrackTable({
   const lastDragTargetKeyRef = useRef<string | null>(null)
   const overPlaylistIdRef = useRef<string | null>(null)
   const [needsAnalysisOpen, setNeedsAnalysisOpen] = useState(false)
+  const [confirmClearOpen, setConfirmClearOpen] = useState(false)
+  const [tableFilter, setTableFilter] = useState('')
+  const [sortState, setSortState] = useState<{
+    key: 'name' | 'type' | 'size' | 'duration' | 'bpm' | 'key' | 'rating'
+    dir: 'asc' | 'desc'
+  } | null>(null)
+
+  const cycleSort = (key: 'name' | 'type' | 'size' | 'duration' | 'bpm' | 'key' | 'rating') => {
+    setSortState((prev) => {
+      if (!prev || prev.key !== key) return { key, dir: 'asc' }
+      if (prev.dir === 'asc') return { key, dir: 'desc' }
+      return null
+    })
+  }
+
+  const camelotSortVal = (raw: string | null | undefined): number => {
+    const m = (raw ?? '').trim().toUpperCase().match(/^(\d{1,2})([AB])$/)
+    if (!m) return Number.POSITIVE_INFINITY
+    return Number(m[1]) * 2 + (m[2] === 'B' ? 1 : 0)
+  }
+
+  const displayedJobs = useMemo(() => {
+    const q = tableFilter.trim().toLowerCase()
+    let list = q
+      ? jobs.filter((j) => {
+          const hay = [j.artist, j.title, j.inputName, j.genre, j.analysisBpm, j.analysisCamelotKey]
+            .filter(Boolean)
+            .join(' ')
+          return matchesWithLayout(hay, q)
+        })
+      : jobs
+
+    if (sortState) {
+      const mul = sortState.dir === 'asc' ? 1 : -1
+      list = [...list].sort((a, b) => {
+        switch (sortState.key) {
+          case 'name': {
+            const an = ((a.title ?? '').trim() || a.inputName || basename(a.inputPath)).toLowerCase()
+            const bn = ((b.title ?? '').trim() || b.inputName || basename(b.inputPath)).toLowerCase()
+            return an.localeCompare(bn, 'ru') * mul
+          }
+          case 'type': {
+            const at = (fileExt(a.inputName || basename(a.inputPath)) || '').toLowerCase()
+            const bt = (fileExt(b.inputName || basename(b.inputPath)) || '').toLowerCase()
+            return at.localeCompare(bt) * mul
+          }
+          case 'size':
+            return ((a.inputBytes || 0) - (b.inputBytes || 0)) * mul
+          case 'duration':
+            return ((a.inputDurationSeconds || 0) - (b.inputDurationSeconds || 0)) * mul
+          case 'bpm': {
+            const ab = parseFloat((a.analysisBpm ?? '').replace(',', '.'))
+            const bb = parseFloat((b.analysisBpm ?? '').replace(',', '.'))
+            const av = Number.isFinite(ab) ? ab : Number.POSITIVE_INFINITY
+            const bv = Number.isFinite(bb) ? bb : Number.POSITIVE_INFINITY
+            return (av - bv) * mul
+          }
+          case 'key':
+            return (camelotSortVal(a.analysisCamelotKey) - camelotSortVal(b.analysisCamelotKey)) * mul
+          case 'rating': {
+            const ar = Number(a.rating) || 0
+            const br = Number(b.rating) || 0
+            return (ar - br) * mul
+          }
+        }
+      })
+    }
+    return list
+  }, [jobs, tableFilter, sortState])
+
+  const canReorderRows = sortState === null && !tableFilter.trim()
 
   const jobsRef = useRef(jobs)
   jobsRef.current = jobs
@@ -214,10 +295,11 @@ export function TrackTable({
     () => jobs.reduce((n, j) => ((j.analysisCamelotKey ?? '').trim() ? n : n + 1), 0),
     [jobs],
   )
+  const missingJobs = useMemo(() => jobs.filter((j) => j.missing), [jobs])
 
   return (
     <div className="min-h-0 min-w-0 flex-1">
-      <div className="relative flex h-full min-h-0 flex-col overflow-hidden rounded-xl border border-white/[0.08] bg-[#0b0f17]">
+      <div className="relative flex h-full min-h-0 flex-col overflow-hidden rounded-2xl border border-white/[0.08] bg-[#0b0f17]">
         {/* Единая компактная верхняя панель инструментов */}
         <div className="relative shrink-0 border-b border-white/[0.08] bg-[#0d111a] px-3 py-2">
           <div className="flex flex-nowrap items-center justify-between gap-2 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
@@ -290,9 +372,29 @@ export function TrackTable({
               </button>
             </div>
 
-            {/* Правая группа: действия над треками */}
+            {/* Правая группа: фильтр + действия над треками */}
             {jobs.length > 0 ? (
               <div className="flex shrink-0 flex-nowrap items-center gap-1.5">
+                <div className="flex h-8 w-[140px] shrink-0 items-center gap-1.5 rounded-lg border border-white/[0.08] bg-black/30 px-2 transition-all focus-within:w-[200px] focus-within:border-sky-400/50">
+                  <Search className="h-3.5 w-3.5 shrink-0 text-white/40" />
+                  <input
+                    value={tableFilter}
+                    onChange={(e) => setTableFilter(e.target.value)}
+                    placeholder={tr('Фильтр…', 'Filter…')}
+                    className="min-w-0 flex-1 bg-transparent text-xs text-white outline-none placeholder:text-white/35"
+                  />
+                  {tableFilter ? (
+                    <button
+                      type="button"
+                      onClick={() => setTableFilter('')}
+                      className="grid h-4 w-4 shrink-0 place-items-center rounded text-white/45 hover:bg-white/10 hover:text-white"
+                      aria-label={tr('Очистить фильтр', 'Clear filter')}
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  ) : null}
+                </div>
+
                 <button
                   type="button"
                   data-tour="analyze"
@@ -312,6 +414,7 @@ export function TrackTable({
 
                 <button
                   type="button"
+                  data-tour="smart-set"
                   onClick={() => {
                     if (onToggleSmartSet) {
                       onToggleSmartSet()
@@ -393,6 +496,10 @@ export function TrackTable({
                   onClick={() => {
                     const selectedIds = new Set(checkedJobIds)
                     const shouldDeleteAll = selectedIds.size === 0 || selectedIds.size === jobs.length
+                    if (shouldDeleteAll && jobs.length > 1) {
+                      setConfirmClearOpen(true)
+                      return
+                    }
                     onRemoveSelected(selectedIds, shouldDeleteAll)
                   }}
                   title={checkedJobIds.length > 0 && checkedJobIds.length < jobs.length ? tr('Удалить выбранные треки', 'Remove selected tracks') : tr('Очистить список', 'Clear the list')}
@@ -402,7 +509,7 @@ export function TrackTable({
                   <span>
                     {checkedJobIds.length > 0 && checkedJobIds.length < jobs.length
                       ? tr(`Удалить (${checkedJobIds.length})`, `Remove (${checkedJobIds.length})`)
-                      : tr('Удалить', 'Remove')}
+                      : tr('Очистить', 'Clear')}
                   </span>
                 </button>
               </div>
@@ -441,9 +548,12 @@ export function TrackTable({
         {jobs.length === 0 ? (
           <div className="grid flex-1 place-items-center bg-[#080b11] p-6">
             <div className="max-w-sm rounded-xl border border-dashed border-white/[0.12] bg-white/[0.02] p-8 text-center">
-              <div className="text-sm font-semibold text-white/90">{tr('Перетащи файлы сюда', 'Drop files here')}</div>
+              <div className="text-sm font-semibold text-white/90">{tr('Перетащите аудиофайлы сюда', 'Drop audio files here')}</div>
               <div className="mt-1.5 text-xs leading-relaxed text-white/45">
-                {tr('Или нажми «Добавить файлы» выше. Можно добавлять пачкой или выбрать готовый сет в библиотеке слева.', 'Or click “Add files” above. You can add them in batches or pick a saved set from the library on the left.')}
+                {tr(
+                  'Или нажмите «Добавить файлы» на панели инструментов. Поддерживается загрузка нескольких треков одновременно, а также открытие сохранённых плейлистов из библиотеки слева.',
+                  'Or click “Add files” on the toolbar. You can import multiple tracks at once or open a saved playlist from the library on the left.',
+                )}
               </div>
             </div>
           </div>
@@ -482,23 +592,51 @@ export function TrackTable({
                   </th>
                   <th className="sticky top-0 z-20 border-b border-white/[0.08] bg-[#0d111a] px-2 py-2 text-center">№</th>
                   <th className="sticky top-0 z-20 border-b border-white/[0.08] bg-[#0d111a] px-1 py-2 text-center">
-                    <span className="sr-only">{tr('Волна', 'Waveform')}</span>
+                    <span className="block truncate">{tr('Волна', 'Wave')}</span>
                   </th>
                   <th className="sticky top-0 z-20 border-b border-white/[0.08] bg-[#0d111a] px-1 py-2 text-center">
                     <span className="sr-only">{tr('Обложка', 'Cover')}</span>
                   </th>
-                  <th className="sticky top-0 z-20 border-b border-white/[0.08] bg-[#0d111a] px-3 py-2">{tr('Имя', 'Name')}</th>
-                  <th className="sticky top-0 z-20 border-b border-white/[0.08] bg-[#0d111a] px-2 py-2 text-center">{tr('Тип', 'Type')}</th>
-                  <th className="sticky top-0 z-20 border-b border-white/[0.08] bg-[#0d111a] px-2 py-2 text-center"><span className="block truncate" title={tr('Размер', 'Size')}>{tr('Размер', 'Size')}</span></th>
-                  <th className="sticky top-0 z-20 border-b border-white/[0.08] bg-[#0d111a] px-2 py-2 text-center"><span className="block truncate" title={tr('Длительность', 'Duration')}>{tr('Время', 'Time')}</span></th>
-                  <th className="sticky top-0 z-20 border-b border-white/[0.08] bg-[#0d111a] px-2 py-2 text-center"><span className="block truncate" title="BPM">BPM</span></th>
-                  <th className="sticky top-0 z-20 border-b border-white/[0.08] bg-[#0d111a] px-2 py-2 text-center"><span className="block truncate" title="Camelot key">KEY</span></th>
-                  <th className="sticky top-0 z-20 border-b border-white/[0.08] bg-[#0d111a] px-1 py-2 text-center"><span className="block truncate" title={tr('Оценка 1–5', 'Rating 1–5')}>{tr('Оценка', 'Rating')}</span></th>
+                  {([
+                    { key: 'name', label: tr('Имя', 'Name'), align: 'text-left', cls: 'px-3' },
+                    { key: 'type', label: tr('Тип', 'Type'), align: 'text-center', cls: 'px-2' },
+                    { key: 'size', label: tr('Размер', 'Size'), align: 'text-center', cls: 'px-2' },
+                    { key: 'duration', label: tr('Время', 'Time'), align: 'text-center', cls: 'px-2' },
+                    { key: 'bpm', label: 'BPM', align: 'text-center', cls: 'px-2' },
+                    { key: 'key', label: 'KEY', align: 'text-center', cls: 'px-2' },
+                    { key: 'rating', label: tr('Оценка', 'Rating'), align: 'text-center', cls: 'px-1' },
+                  ] as const).map((col) => {
+                    const active = sortState?.key === col.key
+                    return (
+                      <th
+                        key={col.key}
+                        className={`sticky top-0 z-20 border-b border-white/[0.08] bg-[#0d111a] ${col.cls} py-2 ${col.align}`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => cycleSort(col.key)}
+                          className={cn(
+                            'inline-flex items-center gap-1 uppercase transition hover:text-white',
+                            active ? 'text-sky-300' : 'text-white/45',
+                          )}
+                        >
+                          <span className="truncate">{col.label}</span>
+                          {active ? (
+                            sortState.dir === 'asc' ? (
+                              <ArrowUp className="h-3 w-3 shrink-0" />
+                            ) : (
+                              <ArrowDown className="h-3 w-3 shrink-0" />
+                            )
+                          ) : null}
+                        </button>
+                      </th>
+                    )
+                  })}
                   <th className="sticky top-0 z-20 border-b border-white/[0.08] bg-[#0d111a] px-2 py-2 text-right whitespace-nowrap"> </th>
                 </tr>
               </thead>
               <tbody className="text-sm">
-                {jobs.map((job, idx) => {
+                {displayedJobs.map((job, idx) => {
                   const resolvedName = job.inputName && job.inputName.trim().length > 0 ? job.inputName : basename(job.inputPath)
                   const inputType = fileExt(resolvedName) || fileExt(job.inputPath) || '—'
                   const duration = job.inputDurationSeconds && job.inputDurationSeconds > 0 ? formatDuration(job.inputDurationSeconds) : '—'
@@ -518,7 +656,13 @@ export function TrackTable({
                       tabIndex={0}
                       data-job-id={job.jobId}
                       className={`app-table-row h-13 select-none will-change-transform transition-colors duration-100 ${
-                        isConverting ? 'cursor-pointer' : isRowDragging ? 'cursor-grabbing' : 'cursor-grab active:cursor-grabbing'
+                        job.missing
+                          ? 'cursor-pointer opacity-55 grayscale-[0.55]'
+                          : isConverting
+                            ? 'cursor-pointer'
+                            : isRowDragging
+                              ? 'cursor-grabbing'
+                              : 'cursor-grab active:cursor-grabbing'
                       } ${
                         isRowDragging
                           ? 'relative z-[90] scale-[1.005] bg-sky-500/20 shadow-[0_18px_50px_rgba(0,0,0,0.65)] ring-1 ring-sky-400/60'
@@ -537,7 +681,7 @@ export function TrackTable({
                         setSelectedJobId(isSelected ? null : job.jobId)
                       }}
                       onPointerDown={(e) => {
-                        if (isConverting || isAnalyzingFiles) return
+                        if (isConverting || isAnalyzingFiles || !canReorderRows) return
                         if (e.button !== 0) return
                         const target = e.target as HTMLElement
                         if (target.closest('input,button,textarea,select,a,label,.app-checkbox,.job-rating-stars')) return
@@ -739,22 +883,77 @@ export function TrackTable({
                           ) : null}
                         </div>
                       </td>
-                      <td className="border-b border-white/[0.05] px-1 py-1 text-center align-middle">
-                        <span className="inline-flex items-center justify-center">
+                      <td className="border-b border-white/[0.05] px-1 py-1 text-center align-middle" onClick={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()}>
+                        <button
+                          type="button"
+                          onClick={() => onToggleRowPlayback(job)}
+                          className="group/cover relative inline-flex items-center justify-center overflow-hidden rounded-md"
+                          aria-label={isPlayingRow && !isAudioPaused ? tr('Пауза', 'Pause') : tr('Воспроизвести', 'Play')}
+                          title={isPlayingRow && !isAudioPaused ? tr('Пауза', 'Pause') : tr('Воспроизвести', 'Play')}
+                        >
                           <TrackCover coverPath={covers[job.inputPath] ?? null} label={resolvedName} size="sm" />
-                        </span>
+                          <span
+                            className={cn(
+                              'absolute inset-0 grid place-items-center bg-black/55 text-white transition-opacity',
+                              isPlayingRow ? 'opacity-100' : 'opacity-0 group-hover/cover:opacity-100',
+                            )}
+                          >
+                            {isPlayingRow && !isAudioPaused ? (
+                              <Pause className="h-3.5 w-3.5 fill-current" />
+                            ) : (
+                              <Play className="ml-0.5 h-3.5 w-3.5 fill-current" />
+                            )}
+                          </span>
+                        </button>
                       </td>
                       <td className="table-cell-hover border-b border-white/[0.05] px-3 py-1.5 align-middle">
                         <div className="flex h-full min-w-0 flex-col justify-center gap-0.5">
-                          <HoverCellText
-                            className="font-medium text-white/95"
-                            text={(() => {
-                              const artist = (job.artist ?? '').trim()
-                              const title = (job.title ?? '').trim()
-                              const line = [artist, title].filter(Boolean).join(' - ')
-                              return line ? line : resolvedName
-                            })()}
-                          />
+                          {(() => {
+                            let artist = (job.artist ?? '').trim()
+                            let title = (job.title ?? '').trim()
+                            if (!artist && !title && resolvedName.includes(' - ')) {
+                              const idxSep = resolvedName.indexOf(' - ')
+                              artist = resolvedName.slice(0, idxSep).trim()
+                              title = resolvedName.slice(idxSep + 3).replace(/\.[^.]+$/, '').trim()
+                            }
+                            const genre = showTrackGenre ? (job.genre ?? '').trim() : ''
+                            const isArtistTop = trackRowLayout === 'artist-top'
+                            const primary = isArtistTop
+                              ? artist || title || resolvedName
+                              : title || artist || resolvedName
+                            const secondaryText = isArtistTop
+                              ? artist ? (title || '') : ''
+                              : title ? (artist || '') : ''
+                            return (
+                              <>
+                                <HoverCellText className="font-medium leading-tight text-white/95" text={primary} />
+                                {secondaryText || genre ? (
+                                  <div className="flex min-w-0 items-center gap-1.5 text-[11px] leading-tight text-white/50">
+                                    {secondaryText ? <span className="truncate">{secondaryText}</span> : null}
+                                    {secondaryText && genre ? <span className="shrink-0 text-white/25">·</span> : null}
+                                    {genre ? (
+                                      <span className="inline-flex shrink-0 items-center rounded border border-indigo-400/25 bg-indigo-500/10 px-1.5 py-[1px] text-[10px] font-medium leading-none text-indigo-200/90">
+                                        {genre}
+                                      </span>
+                                    ) : null}
+                                  </div>
+                                ) : null}
+                              </>
+                            )
+                          })()}
+                          {job.missing ? (
+                            <div
+                              className="mt-0.5 flex items-center gap-1.5 text-[10px] text-amber-300/90"
+                              title={tr(
+                                'Трек удалён или перемещён. Нажмите «Найти», чтобы указать новое расположение.',
+                                'Track was deleted or moved. Click “Locate” to specify its new location.',
+                              )}
+                            >
+                              <span className="inline-flex items-center rounded border border-amber-400/35 bg-amber-500/15 px-1.5 py-[1px] font-medium leading-none">
+                                {tr('Файл удалён или перемещён', 'File missing or moved')}
+                              </span>
+                            </div>
+                          ) : null}
                           {job.errorMessage ? (
                             <div className="truncate text-xs text-red-400">{job.errorMessage}</div>
                           ) : null}
@@ -846,7 +1045,18 @@ export function TrackTable({
                               </Button>
                             )
                           })() : null}
-                          <Button variant="ghost" size="sm" className="h-7 w-7 shrink-0 p-0 text-white/75 hover:bg-white/10 hover:text-white" onClick={() => onToggleRowPlayback(job)} aria-label={isPlayingRow && !isAudioPaused ? tr('Пауза', 'Pause') : tr('Воспроизвести', 'Play')}>
+                          {job.missing && onRelinkTracks ? (
+                            <button
+                              type="button"
+                              onClick={() => onRelinkTracks([job])}
+                              className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-amber-400/40 bg-amber-500/15 px-2 text-[10px] font-semibold text-amber-200 transition hover:bg-amber-500/25"
+                              title={tr('Указать новое расположение трека', 'Locate moved track')}
+                            >
+                              <FolderSearch className="h-3 w-3" />
+                              <span>{tr('Найти', 'Locate')}</span>
+                            </button>
+                          ) : null}
+                          <Button variant="ghost" size="sm" disabled={job.missing} className="h-7 w-7 shrink-0 p-0 text-white/75 hover:bg-white/10 hover:text-white disabled:opacity-30" onClick={() => onToggleRowPlayback(job)} aria-label={isPlayingRow && !isAudioPaused ? tr('Пауза', 'Pause') : tr('Воспроизвести', 'Play')}>
                             {isPlayingRow && !isAudioPaused ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
                           </Button>
                           <Button variant="ghost" size="sm" className="h-7 w-7 shrink-0 p-0 text-red-400/80 hover:bg-red-500/15 hover:text-red-300" onClick={() => onRemoveJob(job.jobId)} disabled={job.status === 'running'} aria-label={tr('Удалить', 'Remove')}>
@@ -949,7 +1159,11 @@ export function TrackTable({
             <span>
               BPM:{' '}
               <span className="text-white/90">
-                {bpmRange ? `${Math.round(bpmRange.min)}–${Math.round(bpmRange.max)}` : '—'}
+                {bpmRange
+                  ? Math.round(bpmRange.min) === Math.round(bpmRange.max)
+                    ? `${Math.round(bpmRange.min)}`
+                    : `${Math.round(bpmRange.min)}–${Math.round(bpmRange.max)}`
+                  : '—'}
               </span>
             </span>
             <span className="text-white/15">•</span>
@@ -960,6 +1174,36 @@ export function TrackTable({
             <span title={tr('Оценка длительности сета: примерно минус 20% от суммарной длительности треков (сведение / переходы / обрезка)', 'Estimated set duration: about 20% less than the total track duration (mixing / transitions / trimming)')}>
               {tr('Сет', 'Set')} (~−20%): <span className="text-sky-300">{formatDuration(estimatedSetSeconds)}</span>
             </span>
+            {missingJobs.length > 0 && onRelinkTracks ? (
+              <button
+                type="button"
+                onClick={() => onRelinkTracks(missingJobs)}
+                className="inline-flex items-center gap-1 rounded-md border border-amber-400/40 bg-amber-500/15 px-2 py-0.5 font-sans text-[10px] font-semibold text-amber-200 transition hover:bg-amber-500/25"
+                title={tr('Указать папку для массового поиска перемещённых треков', 'Choose a folder to bulk-locate missing tracks')}
+              >
+                <FolderSearch className="h-3 w-3" />
+                <span>{tr(`Не найдено: ${missingJobs.length} · Найти все`, `Missing: ${missingJobs.length} · Locate all`)}</span>
+              </button>
+            ) : null}
+            {missingTonalityCount > 0 ? (
+              <button
+                type="button"
+                onClick={() => void onAnalyzeFiles()}
+                disabled={isConverting || isAnalyzingFiles}
+                className="rounded-md border border-amber-400/30 bg-amber-500/10 px-2 py-0.5 font-sans text-[10px] font-medium text-amber-300 transition hover:bg-amber-500/20 disabled:opacity-40"
+              >
+                {tr(`Не проанализировано: ${missingTonalityCount}`, `Not analyzed: ${missingTonalityCount}`)}
+              </button>
+            ) : null}
+            {sortState ? (
+              <button
+                type="button"
+                onClick={() => setSortState(null)}
+                className="rounded-md border border-sky-400/30 bg-sky-500/10 px-2 py-0.5 font-sans text-[10px] font-medium text-sky-200 transition hover:bg-sky-500/20"
+              >
+                {tr('Сбросить сортировку', 'Reset sort')}
+              </button>
+            ) : null}
             {checkedJobIds.length > 0 ? (
               <div className="ml-auto flex items-center gap-1.5">
                 <span className="rounded-md border border-sky-400/30 bg-sky-500/12 px-2 py-0.5 text-[10px] font-semibold text-sky-200">
@@ -1005,10 +1249,58 @@ export function TrackTable({
                   </button>
                 ) : null}
               </div>
-            ) : null}
+            ) : (
+              <span className="ml-auto hidden font-sans text-[10px] text-white/35 xl:inline">
+                {tr('Space — пауза · Ctrl+K — поиск · ? — клавиши', 'Space — play/pause · Ctrl+K — search · ? — shortcuts')}
+              </span>
+            )}
           </footer>
         ) : null}
       </div>
+
+      {/* Подтверждение очистки списка */}
+      {confirmClearOpen ? (
+        <div
+          className="fixed inset-0 z-[246] grid place-items-center bg-black/65 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          onMouseDown={() => setConfirmClearOpen(false)}
+        >
+          <div
+            className="setmix-pop-in w-[min(400px,92vw)] rounded-2xl border border-white/[0.12] bg-[#0d1424]/95 p-5 shadow-[0_24px_64px_rgba(0,0,0,0.75)]"
+            onMouseDown={(e) => e.stopPropagation()}
+          >
+            <div className="text-base font-semibold text-white">
+              {tr('Очистить список треков?', 'Clear the track list?')}
+            </div>
+            <div className="mt-2 text-xs leading-relaxed text-white/60">
+              {tr(
+                `Будут убраны все треки из текущего вида (${jobs.length} шт.). Аудиофайлы на диске останутся на месте.`,
+                `All tracks in the current view (${jobs.length}) will be removed. Audio files on disk stay untouched.`,
+              )}
+            </div>
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmClearOpen(false)}
+                className="h-8 rounded-lg border border-white/12 bg-white/[0.05] px-3 text-xs font-medium text-white/80 transition hover:bg-white/10"
+              >
+                {tr('Отмена', 'Cancel')}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmClearOpen(false)
+                  onRemoveSelected(new Set(jobs.map((j) => j.jobId)), true)
+                }}
+                className="h-8 rounded-lg bg-red-600 px-3 text-xs font-semibold text-white transition hover:bg-red-500"
+              >
+                {tr('Очистить', 'Clear')}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
 
       {/* Модальное окно «Нужен анализ» для расстановки по тональности */}
       {needsAnalysisOpen ? (

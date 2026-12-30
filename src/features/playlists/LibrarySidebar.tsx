@@ -7,6 +7,7 @@ import {
   Copy,
   FileText,
   Folder,
+  FolderInput,
   FolderOpen,
   FolderPlus,
   Library,
@@ -15,12 +16,15 @@ import {
   PanelLeftOpen,
   Pencil,
   Plus,
+  Search,
   Sparkles,
   Trash2,
+  X,
 } from 'lucide-react'
 import { cn } from '../../lib/cn'
 import { useI18n } from '../../lib/i18n'
-import type { Playlist, PlaylistFolder } from './playlists'
+import { matchesWithLayout } from '../search/smart-search'
+import type { Playlist, PlaylistFolder, PlaylistGroup } from './playlists'
 
 const SIDEBAR_WIDTH_KEY = 'setmix:library-sidebar-width:v1'
 const SIDEBAR_COLLAPSED_KEY = 'setmix:library-sidebar-collapsed:v1'
@@ -51,6 +55,7 @@ function readSidebarCollapsed(): boolean {
 
 type ContextMenuState =
   | { kind: 'folder'; id: string; x: number; y: number }
+  | { kind: 'group'; id: string; x: number; y: number }
   | { kind: 'playlist'; id: string; x: number; y: number }
   | { kind: 'empty'; x: number; y: number }
 
@@ -60,6 +65,7 @@ type DragPayload =
 
 type LibrarySidebarProps = {
   playlists: Playlist[]
+  groups?: PlaylistGroup[]
   folders: PlaylistFolder[]
   activePlaylistId: string | null
   activePlaylistDirty: boolean
@@ -83,6 +89,9 @@ type LibrarySidebarProps = {
   onDuplicatePlaylist: (playlist: Playlist) => Promise<void>
   onDeletePlaylist: (playlist: Playlist) => Promise<void>
   onMovePlaylistToFolder: (playlistId: string, folderId: string | null) => Promise<void>
+  onCreateGroup?: (name: string) => void
+  onRenameGroup?: (id: string, name: string) => void
+  onDeleteGroup?: (id: string) => Promise<void>
   onCreateFolder: (name: string, parentId: string | null) => Promise<void>
   onRenameFolder: (id: string, name: string) => Promise<void>
   onDeleteFolder: (id: string) => Promise<void>
@@ -93,6 +102,7 @@ type LibrarySidebarProps = {
 
 export function LibrarySidebar({
   playlists,
+  groups = [],
   folders,
   activePlaylistId,
   activePlaylistDirty,
@@ -116,6 +126,9 @@ export function LibrarySidebar({
   onDuplicatePlaylist,
   onDeletePlaylist,
   onMovePlaylistToFolder,
+  onCreateGroup,
+  onRenameGroup,
+  onDeleteGroup,
   onCreateFolder,
   onRenameFolder,
   onDeleteFolder,
@@ -128,16 +141,23 @@ export function LibrarySidebar({
   const [rootExpanded, setRootExpanded] = useState(true)
   const [foldersExpanded, setFoldersExpanded] = useState(true)
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({})
+  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({})
+  const [showFilter, setShowFilter] = useState(false)
+  const [filterQuery, setFilterQuery] = useState('')
 
-  const [editing, setEditing] = useState<{ kind: 'folder' | 'playlist'; id: string; value: string } | null>(null)
+  const [editing, setEditing] = useState<{ kind: 'folder' | 'group' | 'playlist'; id: string; value: string } | null>(null)
   const [creatingFolderParent, setCreatingFolderParent] = useState<string | null | undefined>(undefined)
   const [newFolderName, setNewFolderName] = useState('')
+  const [creatingGroup, setCreatingGroup] = useState(false)
+  const [newGroupName, setNewGroupName] = useState('')
   const [creatingPlaylistParent, setCreatingPlaylistParent] = useState<string | null | undefined>(undefined)
   const [newPlaylistName, setNewPlaylistName] = useState('')
   const [dragOverTarget, setDragOverTarget] = useState<string | null>(null)
+  const [dragGhost, setDragGhost] = useState<{ x: number; y: number; label: string; kind: 'playlist' | 'folder' } | null>(null)
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null)
   const [pendingDelete, setPendingDelete] = useState<
     | { kind: 'playlist'; playlist: Playlist }
+    | { kind: 'group'; group: PlaylistGroup }
     | { kind: 'folder'; folder: PlaylistFolder }
     | null
   >(null)
@@ -145,8 +165,12 @@ export function LibrarySidebar({
 
   const editInputRef = useRef<HTMLInputElement | null>(null)
   const newFolderInputRef = useRef<HTMLInputElement | null>(null)
+  const newGroupInputRef = useRef<HTMLInputElement | null>(null)
   const newPlaylistInputRef = useRef<HTMLInputElement | null>(null)
+  const filterInputRef = useRef<HTMLInputElement | null>(null)
   const draggingRef = useRef<DragPayload | null>(null)
+  const didDragRef = useRef(false)
+  const dragOverRef = useRef<string | null>(null)
 
   useEffect(() => {
     try {
@@ -188,6 +212,12 @@ export function LibrarySidebar({
   }, [creatingFolderParent])
 
   useEffect(() => {
+    if (creatingGroup) {
+      newGroupInputRef.current?.focus()
+    }
+  }, [creatingGroup])
+
+  useEffect(() => {
     if (creatingPlaylistParent !== undefined) {
       newPlaylistInputRef.current?.focus()
     }
@@ -219,6 +249,8 @@ export function LibrarySidebar({
     try {
       if (pendingDelete.kind === 'playlist') {
         await onDeletePlaylist(pendingDelete.playlist)
+      } else if (pendingDelete.kind === 'group') {
+        await onDeleteGroup?.(pendingDelete.group.id)
       } else if (pendingDelete.kind === 'folder') {
         await onDeleteFolder(pendingDelete.folder.id)
       }
@@ -226,9 +258,40 @@ export function LibrarySidebar({
     } finally {
       setDeletingConfirmed(false)
     }
-  }, [pendingDelete, deletingConfirmed, onDeletePlaylist, onDeleteFolder])
+  }, [pendingDelete, deletingConfirmed, onDeletePlaylist, onDeleteGroup, onDeleteFolder])
+
+  useEffect(() => {
+    if (showFilter) {
+      filterInputRef.current?.focus()
+    }
+  }, [showFilter])
 
   // Карты для быстрого рендера дерева
+  const normalizedFilter = filterQuery.trim().toLowerCase()
+  const visiblePlaylists = useMemo(() => {
+    if (!normalizedFilter) return playlists
+    return playlists.filter((p) => matchesWithLayout(p.name, normalizedFilter))
+  }, [playlists, normalizedFilter])
+  const visibleGroups = useMemo(() => {
+    if (!normalizedFilter) return groups
+    return groups.filter(
+      (g) =>
+        matchesWithLayout(g.name, normalizedFilter) ||
+        playlists.some((p) => p.folderId === g.id && matchesWithLayout(p.name, normalizedFilter)),
+    )
+  }, [groups, playlists, normalizedFilter])
+  const groupIds = useMemo(() => new Set(groups.map((g) => g.id)), [groups])
+  const playlistsByGroup = useMemo(() => {
+    const map = new Map<string, Playlist[]>()
+    for (const p of visiblePlaylists) {
+      const key = p.folderId && groupIds.has(p.folderId) ? p.folderId : '__ungrouped__'
+      const arr = map.get(key) ?? []
+      arr.push(p)
+      map.set(key, arr)
+    }
+    return map
+  }, [visiblePlaylists, groupIds])
+  const ungroupedPlaylists = playlistsByGroup.get('__ungrouped__') ?? []
   const foldersByParent = useMemo(() => {
     const map = new Map<string, PlaylistFolder[]>()
     const validIds = new Set(folders.map((f) => f.id))
@@ -240,6 +303,45 @@ export function LibrarySidebar({
     }
     return map
   }, [folders])
+
+  const folderTotalTracks = useMemo(() => {
+    const totals = new Map<string, number>()
+    const visiting = new Set<string>()
+    const compute = (id: string): number => {
+      if (totals.has(id)) return totals.get(id)!
+      if (visiting.has(id)) return 0
+      visiting.add(id)
+      const folder = folders.find((f) => f.id === id)
+      let sum = folder?.tracks?.length ?? 0
+      for (const child of foldersByParent.get(id) ?? []) {
+        sum += compute(child.id)
+      }
+      visiting.delete(id)
+      totals.set(id, sum)
+      return sum
+    }
+    for (const f of folders) compute(f.id)
+    return totals
+  }, [folders, foldersByParent])
+
+  const visibleFolderIds = useMemo(() => {
+    if (!normalizedFilter) return null
+    const kept = new Set<string>()
+    const byId = new Map(folders.map((f) => [f.id, f]))
+    for (const f of folders) {
+      if (matchesWithLayout(f.name, normalizedFilter)) {
+        kept.add(f.id)
+        let parentId = f.parentId
+        const seen = new Set<string>()
+        while (parentId && byId.has(parentId) && !seen.has(parentId)) {
+          seen.add(parentId)
+          kept.add(parentId)
+          parentId = byId.get(parentId)?.parentId
+        }
+      }
+    }
+    return kept
+  }, [folders, normalizedFilter])
 
   const startResize = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
@@ -264,10 +366,15 @@ export function LibrarySidebar({
     setExpandedFolders((prev) => ({ ...prev, [id]: !(prev[id] ?? true) }))
   }, [])
 
+  const toggleGroup = useCallback((id: string) => {
+    setExpandedGroups((prev) => ({ ...prev, [id]: !(prev[id] ?? true) }))
+  }, [])
+
   const isAllExpanded = useMemo(() => {
     const allFoldersExpanded = folders.every((f) => expandedFolders[f.id] ?? true)
-    return rootExpanded && foldersExpanded && (folders.length === 0 || allFoldersExpanded)
-  }, [folders, expandedFolders, rootExpanded, foldersExpanded])
+    const allGroupsExpanded = groups.every((g) => expandedGroups[g.id] ?? true)
+    return rootExpanded && foldersExpanded && (folders.length === 0 || allFoldersExpanded) && (groups.length === 0 || allGroupsExpanded)
+  }, [folders, groups, expandedFolders, expandedGroups, rootExpanded, foldersExpanded])
 
   const toggleExpandAll = useCallback(() => {
     const next = !isAllExpanded
@@ -278,10 +385,15 @@ export function LibrarySidebar({
       nextMap[f.id] = next
     }
     setExpandedFolders(nextMap)
-  }, [isAllExpanded, folders])
+    const nextGroupMap: Record<string, boolean> = {}
+    for (const g of groups) {
+      nextGroupMap[g.id] = next
+    }
+    setExpandedGroups(nextGroupMap)
+  }, [isAllExpanded, folders, groups])
 
   const startCreateFolder = useCallback((parentId: string | null) => {
-    setRootExpanded(true)
+    setFoldersExpanded(true)
     if (parentId) {
       setExpandedFolders((prev) => ({ ...prev, [parentId]: true }))
     }
@@ -299,9 +411,25 @@ export function LibrarySidebar({
     await onCreateFolder(name, parentId)
   }, [creatingFolderParent, newFolderName, onCreateFolder])
 
+  const startCreateGroup = useCallback(() => {
+    setRootExpanded(true)
+    setNewGroupName('')
+    setCreatingGroup(true)
+  }, [])
+
+  const submitCreateGroup = useCallback(() => {
+    if (!creatingGroup) return
+    const name = newGroupName.trim()
+    setCreatingGroup(false)
+    setNewGroupName('')
+    if (!name || !onCreateGroup) return
+    onCreateGroup(name)
+  }, [creatingGroup, newGroupName, onCreateGroup])
+
   const startCreateEmptyPlaylist = useCallback((parentId: string | null) => {
     setRootExpanded(true)
     if (parentId) {
+      setExpandedGroups((prev) => ({ ...prev, [parentId]: true }))
       setExpandedFolders((prev) => ({ ...prev, [parentId]: true }))
     }
     setNewPlaylistName('')
@@ -326,29 +454,91 @@ export function LibrarySidebar({
     if (!clean) return
     if (current.kind === 'folder') {
       await onRenameFolder(current.id, clean)
+    } else if (current.kind === 'group') {
+      onRenameGroup?.(current.id, clean)
     } else {
       const pl = playlists.find((p) => p.id === current.id)
       if (pl && pl.name !== clean) {
         await onRenamePlaylist(pl, clean)
       }
     }
-  }, [editing, onRenameFolder, onRenamePlaylist, playlists])
+  }, [editing, onRenameFolder, onRenameGroup, onRenamePlaylist, playlists])
 
-  const handleTreeDrop = useCallback(
-    async (e: React.DragEvent, targetFolderId: string | null) => {
-      e.preventDefault()
-      e.stopPropagation()
-      setDragOverTarget(null)
-      const payload = draggingRef.current
-      draggingRef.current = null
-      if (!payload) return
-      if (payload.kind === 'playlist') {
-        await onMovePlaylistToFolder(payload.id, targetFolderId)
-      } else {
-        await onMoveFolder(payload.id, targetFolderId)
+  const startTreeDrag = useCallback(
+    (e: React.PointerEvent, payload: DragPayload, label: string) => {
+      if (e.button !== 0 || busy) return
+      const targetEl = e.target as HTMLElement | null
+      if (targetEl?.closest('button, input')) return
+
+      const startX = e.clientX
+      const startY = e.clientY
+      let active = false
+      didDragRef.current = false
+      dragOverRef.current = null
+
+      const resolveDrop = (clientX: number, clientY: number): { targetKey: string | null; targetId: string | null } => {
+        const el = document.elementFromPoint(clientX, clientY) as HTMLElement | null
+        if (!el) return { targetKey: null, targetId: null }
+
+        if (payload.kind === 'playlist') {
+          const groupEl = el.closest('[data-group-drop-id]') as HTMLElement | null
+          const gid = groupEl?.dataset.groupDropId ?? null
+          if (gid) return { targetKey: `group:${gid}`, targetId: gid }
+          const rootEl = el.closest('[data-playlist-root-drop="true"]')
+          if (rootEl) return { targetKey: '__ungrouped__', targetId: null }
+          return { targetKey: null, targetId: null }
+        }
+
+        const folderEl = el.closest('[data-folder-drop-id]') as HTMLElement | null
+        const fid = folderEl?.dataset.folderDropId ?? null
+        if (fid && fid !== payload.id) return { targetKey: fid, targetId: fid }
+        const folderRootEl = el.closest('[data-folder-root-drop="true"]')
+        if (folderRootEl) return { targetKey: '__root__', targetId: null }
+        return { targetKey: null, targetId: null }
       }
+
+      const onMove = (ev: PointerEvent) => {
+        const dx = ev.clientX - startX
+        const dy = ev.clientY - startY
+        if (!active) {
+          if (Math.hypot(dx, dy) < 6) return
+          active = true
+          didDragRef.current = true
+          draggingRef.current = payload
+        }
+        const { targetKey } = resolveDrop(ev.clientX, ev.clientY)
+        if (targetKey !== dragOverRef.current) {
+          dragOverRef.current = targetKey
+          setDragOverTarget(targetKey)
+        }
+        setDragGhost({ x: ev.clientX, y: ev.clientY, label, kind: payload.kind })
+      }
+
+      const onUp = (ev: PointerEvent) => {
+        window.removeEventListener('pointermove', onMove)
+        window.removeEventListener('pointerup', onUp)
+        window.removeEventListener('pointercancel', onUp)
+        const wasActive = active
+        draggingRef.current = null
+        dragOverRef.current = null
+        setDragOverTarget(null)
+        setDragGhost(null)
+        if (!wasActive) return
+
+        const { targetKey, targetId } = resolveDrop(ev.clientX, ev.clientY)
+        if (!targetKey) return
+        if (payload.kind === 'playlist') {
+          void onMovePlaylistToFolder(payload.id, targetId)
+        } else {
+          void onMoveFolder(payload.id, targetId)
+        }
+      }
+
+      window.addEventListener('pointermove', onMove)
+      window.addEventListener('pointerup', onUp)
+      window.addEventListener('pointercancel', onUp)
     },
-    [onMoveFolder, onMovePlaylistToFolder],
+    [busy, onMoveFolder, onMovePlaylistToFolder],
   )
 
   const renderPlaylistRow = (playlist: Playlist, depth: number) => {
@@ -360,21 +550,15 @@ export function LibrarySidebar({
       <div
         key={playlist.id}
         data-playlist-drop-id={playlist.id}
-        draggable={!isEditing}
-        onDragStart={(e) => {
-          draggingRef.current = { kind: 'playlist', id: playlist.id }
-          e.dataTransfer.effectAllowed = 'move'
-          try {
-            e.dataTransfer.setData('text/plain', playlist.id)
-          } catch {
-            /* ignore */
-          }
-        }}
-        onDragEnd={() => {
-          draggingRef.current = null
-          setDragOverTarget(null)
+        onPointerDown={(e) => {
+          if (isEditing) return
+          startTreeDrag(e, { kind: 'playlist', id: playlist.id }, playlist.name)
         }}
         onClick={() => {
+          if (didDragRef.current) {
+            didDragRef.current = false
+            return
+          }
           if (isEditing || busy) return
           onOpenPlaylist(playlist)
         }}
@@ -517,10 +701,147 @@ export function LibrarySidebar({
     )
   }
 
+  const renderNewGroupInput = () => {
+    if (!creatingGroup) return null
+    return (
+      <div className="flex h-8 items-center gap-1.5 px-2">
+        <Folder className="h-3.5 w-3.5 shrink-0 text-sky-300/80" />
+        <input
+          ref={newGroupInputRef}
+          value={newGroupName}
+          placeholder={tr('Название группы…', 'Group name…')}
+          onChange={(e) => setNewGroupName(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') submitCreateGroup()
+            if (e.key === 'Escape') {
+              setCreatingGroup(false)
+              setNewGroupName('')
+            }
+          }}
+          onBlur={() => submitCreateGroup()}
+          className="h-6 min-w-0 flex-1 rounded border border-sky-400/60 bg-black/60 px-1.5 text-[12px] text-white outline-none placeholder:text-white/30"
+        />
+      </div>
+    )
+  }
+
+  const renderGroupBranch = (group: PlaylistGroup) => {
+    const isExpanded = expandedGroups[group.id] ?? true
+    const groupPlaylists = playlistsByGroup.get(group.id) ?? []
+    const isEditing = editing?.kind === 'group' && editing.id === group.id
+    const isDropOver = dragOverTarget === `group:${group.id}`
+
+    return (
+      <div key={group.id} data-group-drop-id={group.id} className="space-y-0.5">
+        <div
+          onClick={() => {
+            if (!isEditing) toggleGroup(group.id)
+          }}
+          onContextMenu={(e) => {
+            e.preventDefault()
+            e.stopPropagation()
+            setContextMenu({ kind: 'group', id: group.id, x: e.clientX, y: e.clientY })
+          }}
+          className={cn(
+            'group flex h-8 cursor-pointer items-center gap-1.5 rounded-lg px-2 text-[12px] transition-all duration-150',
+            isDropOver
+              ? 'bg-sky-500/20 text-white ring-1 ring-sky-400/70'
+              : 'text-white/80 hover:bg-white/[0.06] hover:text-white',
+          )}
+          title={group.name}
+        >
+          <span className="grid h-4 w-4 shrink-0 place-items-center text-white/45">
+            {isExpanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+          </span>
+          {isExpanded ? (
+            <FolderOpen className="h-3.5 w-3.5 shrink-0 text-sky-300/90" />
+          ) : (
+            <Folder className="h-3.5 w-3.5 shrink-0 text-sky-300/75" />
+          )}
+          {isEditing ? (
+            <input
+              ref={editInputRef}
+              value={editing.value}
+              onChange={(e) => setEditing({ ...editing, value: e.target.value })}
+              onClick={(e) => e.stopPropagation()}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') void submitRename()
+                if (e.key === 'Escape') setEditing(null)
+              }}
+              onBlur={() => void submitRename()}
+              className="h-6 min-w-0 flex-1 rounded-md border border-sky-400/60 bg-black/60 px-1.5 text-[12px] text-white outline-none"
+            />
+          ) : (
+            <>
+              <span className="min-w-0 flex-1 truncate font-medium">{group.name}</span>
+              <span className="shrink-0 rounded-full bg-white/[0.06] px-1.5 py-0.5 font-mono text-[10px] text-white/50 tabular-nums group-hover:hidden">
+                {groupPlaylists.length}
+              </span>
+              <div className="hidden shrink-0 items-center gap-0.5 group-hover:flex">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    if (onCreateEmptyPlaylist) startCreateEmptyPlaylist(group.id)
+                    else onNewPlaylist()
+                  }}
+                  className="grid h-6 w-6 place-items-center rounded-md text-white/50 transition hover:bg-white/10 hover:text-white"
+                  title={tr('Новый плейлист в группе', 'New playlist in group')}
+                >
+                  <Plus className="h-3 w-3" />
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    setEditing({ kind: 'group', id: group.id, value: group.name })
+                  }}
+                  className="grid h-6 w-6 place-items-center rounded-md text-white/50 transition hover:bg-white/10 hover:text-white"
+                  title={tr('Переименовать', 'Rename')}
+                >
+                  <Pencil className="h-3 w-3" />
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    setPendingDelete({ kind: 'group', group })
+                  }}
+                  className="grid h-6 w-6 place-items-center rounded-md text-white/50 transition hover:bg-red-500/20 hover:text-red-300"
+                  title={tr('Удалить группу', 'Delete group')}
+                >
+                  <Trash2 className="h-3 w-3" />
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+
+        {isExpanded || normalizedFilter ? (
+          <div className="ml-4 mt-0.5 space-y-0.5 border-l border-white/[0.08] pl-1.5">
+            {renderNewPlaylistInput(group.id, 1)}
+            {groupPlaylists.map((p) => renderPlaylistRow(p, 0))}
+            {groupPlaylists.length === 0 && creatingPlaylistParent !== group.id ? (
+              <div className="py-1 pl-2 text-[10px] text-white/30">
+                {tr('Перетащите плейлист сюда', 'Drop a playlist here')}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+    )
+  }
+
   const renderFolderBranch = (folder: PlaylistFolder, depth: number) => {
-    const isExpanded = expandedFolders[folder.id] ?? true
-    const childFolders = foldersByParent.get(folder.id) ?? []
+    if (visibleFolderIds && !visibleFolderIds.has(folder.id)) return null
+    const isExpanded = Boolean(normalizedFilter) || (expandedFolders[folder.id] ?? true)
+    const childFolders = (foldersByParent.get(folder.id) ?? []).filter(
+      (cf) => !visibleFolderIds || visibleFolderIds.has(cf.id),
+    )
     const hasChildren = childFolders.length > 0
+    const directCount = folder.tracks?.length ?? 0
+    const totalCount = folderTotalTracks.get(folder.id) ?? directCount
+    const displayCount = directCount > 0 ? directCount : totalCount
     const isEditing = editing?.kind === 'folder' && editing.id === folder.id
     const isDropOver = dragOverTarget === folder.id || osDragOverFolderId === folder.id
     const isSelected = selectedFolderId === folder.id
@@ -529,33 +850,15 @@ export function LibrarySidebar({
       <div key={folder.id}>
         <div
           data-folder-drop-id={folder.id}
-          draggable={!isEditing}
-          onDragStart={(e) => {
-            draggingRef.current = { kind: 'folder', id: folder.id }
-            e.dataTransfer.effectAllowed = 'move'
-            try {
-              e.dataTransfer.setData('text/plain', folder.id)
-            } catch {
-              /* ignore */
-            }
+          onPointerDown={(e) => {
+            if (isEditing) return
+            startTreeDrag(e, { kind: 'folder', id: folder.id }, folder.name)
           }}
-          onDragEnd={() => {
-            draggingRef.current = null
-            setDragOverTarget(null)
-          }}
-          onDragOver={(e) => {
-            if (!draggingRef.current) return
-            if (draggingRef.current.kind === 'folder' && draggingRef.current.id === folder.id) return
-            e.preventDefault()
-            e.stopPropagation()
-            setDragOverTarget(folder.id)
-          }}
-          onDragLeave={(e) => {
-            e.stopPropagation()
-            if (dragOverTarget === folder.id) setDragOverTarget(null)
-          }}
-          onDrop={(e) => void handleTreeDrop(e, folder.id)}
           onClick={() => {
+            if (didDragRef.current) {
+              didDragRef.current = false
+              return
+            }
             if (!isEditing && !busy) onSelectFolder(folder)
           }}
           onContextMenu={(e) => {
@@ -617,8 +920,18 @@ export function LibrarySidebar({
           ) : (
             <>
               <span className={cn('min-w-0 flex-1 truncate', isSelected ? 'font-semibold' : 'font-medium')}>{folder.name}</span>
-              <span className="shrink-0 rounded-full bg-white/[0.06] px-1.5 py-0.5 font-mono text-[10px] text-white/45 tabular-nums group-hover:hidden">
-                {folder.tracks?.length ?? 0}
+              <span
+                className={cn(
+                  'shrink-0 rounded-full bg-white/[0.06] px-1.5 py-0.5 font-mono text-[10px] tabular-nums group-hover:hidden',
+                  directCount === 0 && totalCount > 0 ? 'text-white/35' : 'text-white/50',
+                )}
+                title={
+                  totalCount > directCount
+                    ? tr(`В папке: ${directCount}, всего с подпапками: ${totalCount}`, `In folder: ${directCount}, total with subfolders: ${totalCount}`)
+                    : undefined
+                }
+              >
+                {displayCount}
               </span>
               <div className="hidden shrink-0 items-center gap-0.5 group-hover:flex">
                 <button
@@ -767,23 +1080,22 @@ export function LibrarySidebar({
         <div className="flex shrink-0 items-center gap-0.5">
           <button
             type="button"
-            data-tour="create-folder"
-            onClick={() => startCreateFolder(null)}
-            className="grid h-7 w-7 place-items-center rounded-lg text-white/55 transition hover:bg-white/10 hover:text-white"
-            title={tr('Новая папка', 'New folder')}
-            aria-label={tr('Новая папка', 'New folder')}
+            onClick={() => {
+              setShowFilter((v) => {
+                if (v) setFilterQuery('')
+                return !v
+              })
+            }}
+            className={cn(
+              'grid h-7 w-7 place-items-center rounded-lg transition',
+              showFilter || filterQuery
+                ? 'bg-sky-500/20 text-sky-200'
+                : 'text-white/55 hover:bg-white/10 hover:text-white',
+            )}
+            title={tr('Фильтр по дереву', 'Filter library tree')}
+            aria-label={tr('Фильтр по дереву', 'Filter library tree')}
           >
-            <FolderPlus className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            data-tour="create-playlist"
-            onClick={() => (onCreateEmptyPlaylist ? startCreateEmptyPlaylist(null) : onNewPlaylist())}
-            className="grid h-7 w-7 place-items-center rounded-lg text-white/55 transition hover:bg-white/10 hover:text-white"
-            title={onCreateEmptyPlaylist ? tr('Новый пустой сет', 'New empty set') : tr('Создать сет из текущих треков', 'Create a set from the current tracks')}
-            aria-label={tr('Создать сет', 'Create set')}
-          >
-            <Plus className="h-3.5 w-3.5" />
+            <Search className="h-3.5 w-3.5" />
           </button>
           <button
             type="button"
@@ -805,6 +1117,37 @@ export function LibrarySidebar({
           </button>
         </div>
       </div>
+
+      {showFilter ? (
+        <div className="shrink-0 border-b border-white/[0.06] px-2.5 py-1.5">
+          <div className="flex h-8 items-center gap-1.5 rounded-lg border border-white/[0.1] bg-black/35 px-2 focus-within:border-sky-400/50">
+            <Search className="h-3.5 w-3.5 shrink-0 text-white/40" />
+            <input
+              ref={filterInputRef}
+              value={filterQuery}
+              onChange={(e) => setFilterQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  setFilterQuery('')
+                  setShowFilter(false)
+                }
+              }}
+              placeholder={tr('Фильтр папок и сетов…', 'Filter folders & sets…')}
+              className="min-w-0 flex-1 bg-transparent text-xs text-white outline-none placeholder:text-white/35"
+            />
+            {filterQuery ? (
+              <button
+                type="button"
+                onClick={() => setFilterQuery('')}
+                className="grid h-5 w-5 shrink-0 place-items-center rounded text-white/45 hover:bg-white/10 hover:text-white"
+                aria-label={tr('Очистить фильтр', 'Clear filter')}
+              >
+                <X className="h-3 w-3" />
+              </button>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
 
       {/* Закреплённый «Черновик» (корзина подготовки) */}
       <div className="shrink-0 border-b border-white/[0.07] px-2.5 py-2">
@@ -846,105 +1189,133 @@ export function LibrarySidebar({
 
       {/* Дерево */}
       <div
-        className="min-h-0 flex-1 space-y-3 overflow-y-auto px-2.5 py-2.5"
+        className="min-h-0 flex-1 space-y-4 overflow-y-auto px-2.5 py-2.5"
         onContextMenu={(e) => {
           e.preventDefault()
           setContextMenu({ kind: 'empty', x: e.clientX, y: e.clientY })
         }}
       >
-
-        {/* Корень «Плейлисты» */}
-        <div className="rounded-xl border border-white/[0.07] bg-white/[0.02] p-1.5">
-          <div
-            onClick={() => setRootExpanded((v) => !v)}
-            className="group flex h-8 cursor-pointer items-center gap-2 rounded-lg px-2 text-[12px] font-semibold tracking-normal text-white/80 transition-colors hover:bg-white/[0.05] hover:text-white"
-          >
-            <span className="grid h-4 w-4 shrink-0 place-items-center text-white/50">
-              {rootExpanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
-            </span>
-            <ListMusic className="h-4 w-4 shrink-0 text-sky-300" />
-            <span className="flex-1 truncate">{tr('Плейлисты', 'Playlists')}</span>
-            <span className="rounded-full bg-white/[0.06] px-2 py-0.5 font-mono text-[11px] font-medium text-white/55 tabular-nums">
-              {playlists.length}
-            </span>
+        {/* Категория «Плейлисты» */}
+        <section
+          data-playlist-root-drop="true"
+          className={cn(
+            'rounded-xl transition-all duration-150',
+            dragOverTarget === '__ungrouped__' && 'ring-1 ring-dashed ring-sky-400/70 bg-sky-500/[0.04]',
+          )}
+        >
+          <div className="mb-1.5 flex h-8 items-center justify-between gap-2 rounded-xl border border-sky-400/20 bg-gradient-to-r from-sky-500/[0.12] to-indigo-500/[0.05] px-2.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]">
             <button
               type="button"
-              onClick={(e) => {
-                e.stopPropagation()
-                if (onCreateEmptyPlaylist) startCreateEmptyPlaylist(null)
-                else onNewPlaylist()
-              }}
-              className="grid h-6 w-6 place-items-center rounded-md text-white/50 opacity-0 transition hover:bg-white/10 hover:text-white group-hover:opacity-100"
-              title={tr('Новый плейлист', 'New playlist')}
+              onClick={() => setRootExpanded((v) => !v)}
+              className="flex min-w-0 items-center gap-1.5 text-[10px] font-bold uppercase tracking-[0.1em] text-sky-200/95 transition hover:text-white"
             >
-              <Plus className="h-3.5 w-3.5" />
+              {rootExpanded ? (
+                <ChevronDown className="h-3.5 w-3.5 shrink-0 text-sky-300/80" />
+              ) : (
+                <ChevronRight className="h-3.5 w-3.5 shrink-0 text-sky-300/80" />
+              )}
+              <ListMusic className="h-3.5 w-3.5 shrink-0 text-sky-300" />
+              <span className="truncate">{tr('Плейлисты', 'Playlists')}</span>
+              <span className="rounded-full bg-sky-500/20 px-1.5 py-px font-mono text-[9px] font-semibold text-sky-100/85 tabular-nums">
+                {playlists.length}
+              </span>
             </button>
+            <div className="flex shrink-0 items-center gap-0.5">
+              {onCreateGroup ? (
+                <button
+                  type="button"
+                  onClick={startCreateGroup}
+                  className="grid h-6 w-6 place-items-center rounded-md text-sky-200/70 transition hover:bg-sky-400/20 hover:text-white"
+                  title={tr('Новая группа плейлистов', 'New playlist group')}
+                  aria-label={tr('Новая группа плейлистов', 'New playlist group')}
+                >
+                  <FolderPlus className="h-3.5 w-3.5" />
+                </button>
+              ) : null}
+              <button
+                type="button"
+                data-tour="create-playlist"
+                onClick={() => (onCreateEmptyPlaylist ? startCreateEmptyPlaylist(null) : onNewPlaylist())}
+                className="grid h-6 w-6 place-items-center rounded-md text-sky-200/70 transition hover:bg-sky-400/20 hover:text-white"
+                title={tr('Новый плейлист', 'New playlist')}
+                aria-label={tr('Новый плейлист', 'New playlist')}
+              >
+                <Plus className="h-3.5 w-3.5" />
+              </button>
+            </div>
           </div>
 
           {rootExpanded ? (
-            <div className="mt-1.5 space-y-1">
+            <div className="space-y-1 px-0.5">
+              {renderNewGroupInput()}
               {renderNewPlaylistInput(null, 0)}
-              {playlists.map((p) => renderPlaylistRow(p, 0))}
-              {playlists.length === 0 && creatingPlaylistParent === undefined ? (
-                <div className="rounded-xl border border-dashed border-white/[0.1] bg-white/[0.02] px-3 py-3 text-center text-[11px] text-white/40">
-                  {tr('Нет сохранённых плейлистов', 'No saved playlists')}
+              {visibleGroups.map((g) => renderGroupBranch(g))}
+              {ungroupedPlaylists.map((p) => renderPlaylistRow(p, 0))}
+              {visibleGroups.length === 0 &&
+              ungroupedPlaylists.length === 0 &&
+              !creatingGroup &&
+              creatingPlaylistParent === undefined ? (
+                <div className="rounded-xl border border-dashed border-white/[0.09] bg-white/[0.015] px-3 py-2.5 text-center text-[11px] text-white/35">
+                  {normalizedFilter
+                    ? tr('Ничего не найдено', 'Nothing found')
+                    : tr('Нет сохранённых плейлистов', 'No saved playlists')}
                 </div>
               ) : null}
             </div>
           ) : null}
-        </div>
+        </section>
 
-        {/* Корень «Папки» */}
-        <div className="rounded-xl border border-white/[0.07] bg-white/[0.02] p-1.5">
-          <div
-            onDragOver={(e) => {
-              if (!draggingRef.current) return
-              e.preventDefault()
-              setDragOverTarget('__root__')
-            }}
-            onDragLeave={() => {
-              if (dragOverTarget === '__root__') setDragOverTarget(null)
-            }}
-            onDrop={(e) => void handleTreeDrop(e, null)}
-            onClick={() => setFoldersExpanded((v) => !v)}
-            className={cn(
-              'group flex h-8 cursor-pointer items-center gap-2 rounded-lg px-2 text-[12px] font-semibold tracking-normal text-white/80 transition-colors hover:bg-white/[0.05] hover:text-white',
-              dragOverTarget === '__root__' && 'bg-sky-500/15 text-sky-200 ring-1 ring-sky-400/60',
-            )}
-          >
-            <span className="grid h-4 w-4 shrink-0 place-items-center text-white/50">
-              {foldersExpanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
-            </span>
-            <Folder className="h-4 w-4 shrink-0 text-amber-300" />
-            <span className="flex-1 truncate">{tr('Папки', 'Folders')}</span>
-            <span className="rounded-full bg-white/[0.06] px-2 py-0.5 font-mono text-[11px] font-medium text-white/55 tabular-nums">
-              {folders.length}
-            </span>
+        <div className="h-px bg-white/[0.07]" />
+
+        {/* Категория «Папки» */}
+        <section
+          data-folder-root-drop="true"
+          className={cn(
+            'rounded-xl transition-all duration-150',
+            dragOverTarget === '__root__' && 'ring-1 ring-dashed ring-amber-400/70 bg-amber-500/[0.04]',
+          )}
+        >
+          <div className="mb-1.5 flex h-8 items-center justify-between gap-2 rounded-xl border border-amber-400/20 bg-gradient-to-r from-amber-500/[0.12] to-orange-500/[0.04] px-2.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]">
             <button
               type="button"
-              onClick={(e) => {
-                e.stopPropagation()
-                startCreateFolder(null)
-              }}
-              className="grid h-6 w-6 place-items-center rounded-md text-white/50 opacity-0 transition hover:bg-white/10 hover:text-white group-hover:opacity-100"
+              onClick={() => setFoldersExpanded((v) => !v)}
+              className="flex min-w-0 items-center gap-1.5 text-[10px] font-bold uppercase tracking-[0.1em] text-amber-200/95 transition hover:text-white"
+            >
+              {foldersExpanded ? (
+                <ChevronDown className="h-3.5 w-3.5 shrink-0 text-amber-300/80" />
+              ) : (
+                <ChevronRight className="h-3.5 w-3.5 shrink-0 text-amber-300/80" />
+              )}
+              <Folder className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+              <span className="truncate">{tr('Папки', 'Folders')}</span>
+              <span className="rounded-full bg-amber-500/20 px-1.5 py-px font-mono text-[9px] font-semibold text-amber-100/85 tabular-nums">
+                {folders.length}
+              </span>
+            </button>
+            <button
+              type="button"
+              data-tour="create-folder"
+              onClick={() => startCreateFolder(null)}
+              className="grid h-6 w-6 place-items-center rounded-md text-amber-200/70 transition hover:bg-amber-400/20 hover:text-white"
               title={tr('Новая папка', 'New folder')}
+              aria-label={tr('Новая папка', 'New folder')}
             >
               <FolderPlus className="h-3.5 w-3.5" />
             </button>
           </div>
 
           {foldersExpanded ? (
-            <div className="mt-1.5 space-y-1">
+            <div className="space-y-1 px-0.5">
               {renderNewFolderInput(null, 0)}
               {rootFolders.map((f) => renderFolderBranch(f, 0))}
               {rootFolders.length === 0 && creatingFolderParent === undefined ? (
-                <div className="rounded-xl border border-dashed border-white/[0.1] bg-white/[0.02] px-3 py-3 text-center text-[11px] text-white/40">
+                <div className="rounded-xl border border-dashed border-white/[0.09] bg-white/[0.015] px-3 py-2.5 text-center text-[11px] text-white/35">
                   {tr('Перетащите папку с ПК', 'Drop a folder from PC')}
                 </div>
               ) : null}
             </div>
           ) : null}
-        </div>
+        </section>
       </div>
 
       {/* Кнопка анализа всей библиотеки + подсказка про drag-and-drop */}
@@ -981,6 +1352,21 @@ export function LibrarySidebar({
         <div className="mx-auto h-full w-px bg-transparent transition-colors group-hover:bg-sky-400/50" />
       </div>
 
+      {/* Плавающий индикатор перетаскивания */}
+      {dragGhost ? (
+        <div
+          style={{ left: dragGhost.x + 14, top: dragGhost.y + 10 }}
+          className="pointer-events-none fixed z-[400] flex max-w-[220px] items-center gap-2 rounded-xl border border-sky-400/40 bg-[#0d1424]/95 px-2.5 py-1.5 text-xs font-medium text-white shadow-[0_12px_32px_rgba(0,0,0,0.65)] backdrop-blur-md"
+        >
+          {dragGhost.kind === 'playlist' ? (
+            <ListMusic className="h-3.5 w-3.5 shrink-0 text-sky-300" />
+          ) : (
+            <Folder className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+          )}
+          <span className="truncate">{dragGhost.label}</span>
+        </div>
+      ) : null}
+
       {/* Контекстное меню */}
       {contextMenu ? (
         <div
@@ -990,17 +1376,19 @@ export function LibrarySidebar({
         >
           {contextMenu.kind === 'empty' ? (
             <>
-              <button
-                type="button"
-                onClick={() => {
-                  setContextMenu(null)
-                  startCreateFolder(null)
-                }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-white/10"
-              >
-                <FolderPlus className="h-3.5 w-3.5 text-amber-300" />
-                {tr('Новая папка', 'New folder')}
-              </button>
+              {onCreateGroup ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setContextMenu(null)
+                    startCreateGroup()
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-white/10"
+                >
+                  <FolderPlus className="h-3.5 w-3.5 text-sky-300" />
+                  {tr('Новая группа плейлистов', 'New playlist group')}
+                </button>
+              ) : null}
               <button
                 type="button"
                 onClick={() => {
@@ -1013,7 +1401,64 @@ export function LibrarySidebar({
                 <ListMusic className="h-3.5 w-3.5 text-sky-300" />
                 {onCreateEmptyPlaylist ? tr('Новый плейлист', 'New playlist') : tr('Создать сет', 'Create set')}
               </button>
+              <div className="my-1 h-px bg-white/[0.08]" />
+              <button
+                type="button"
+                onClick={() => {
+                  setContextMenu(null)
+                  startCreateFolder(null)
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-white/10"
+              >
+                <FolderPlus className="h-3.5 w-3.5 text-amber-300" />
+                {tr('Новая папка', 'New folder')}
+              </button>
             </>
+          ) : contextMenu.kind === 'group' ? (
+            (() => {
+              const group = groups.find((g) => g.id === contextMenu.id)
+              if (!group) return null
+              return (
+                <>
+                  {onCreateEmptyPlaylist ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setContextMenu(null)
+                        startCreateEmptyPlaylist(group.id)
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-white/10"
+                    >
+                      <ListMusic className="h-3.5 w-3.5 text-sky-300" />
+                      {tr('Новый плейлист', 'New playlist')}
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setContextMenu(null)
+                      setEditing({ kind: 'group', id: group.id, value: group.name })
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-white/10"
+                  >
+                    <Pencil className="h-3.5 w-3.5 text-white/60" />
+                    {tr('Переименовать', 'Rename')}
+                  </button>
+                  <div className="my-1 h-px bg-white/[0.08]" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setContextMenu(null)
+                      setPendingDelete({ kind: 'group', group })
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-red-300 hover:bg-red-500/15"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    {tr('Удалить группу', 'Delete group')}
+                  </button>
+                </>
+              )
+            })()
           ) : contextMenu.kind === 'folder' ? (
             (() => {
               const folder = folders.find((f) => f.id === contextMenu.id)
@@ -1137,6 +1582,43 @@ export function LibrarySidebar({
                       {tr('Анализировать плейлист', 'Analyze playlist')}
                     </button>
                   ) : null}
+                  {groups.length > 0 ? (
+                    <>
+                      <div className="my-1 h-px bg-white/[0.08]" />
+                      <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-white/40">
+                        {tr('Переместить в группу', 'Move to group')}
+                      </div>
+                      {pl.folderId && groupIds.has(pl.folderId) ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setContextMenu(null)
+                            void onMovePlaylistToFolder(pl.id, null)
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-white/75 hover:bg-white/10"
+                        >
+                          <FolderInput className="h-3.5 w-3.5 text-white/45" />
+                          {tr('Без группы', 'No group')}
+                        </button>
+                      ) : null}
+                      {groups
+                        .filter((g) => g.id !== pl.folderId)
+                        .map((g) => (
+                          <button
+                            key={g.id}
+                            type="button"
+                            onClick={() => {
+                              setContextMenu(null)
+                              void onMovePlaylistToFolder(pl.id, g.id)
+                            }}
+                            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-white/80 hover:bg-white/10"
+                          >
+                            <Folder className="h-3.5 w-3.5 text-sky-300/80" />
+                            <span className="truncate">{g.name}</span>
+                          </button>
+                        ))}
+                    </>
+                  ) : null}
                   <div className="my-1 h-px bg-white/[0.08]" />
                   <button
                     type="button"
@@ -1173,15 +1655,22 @@ export function LibrarySidebar({
             <div className="text-base font-semibold text-white">
               {pendingDelete.kind === 'playlist'
                 ? tr('Удалить сет?', 'Delete the set?')
-                : pendingDelete.kind === 'folder'
-                  ? tr('Удалить папку?', 'Delete the folder?')
-                  : tr('Очистить всю библиотеку?', 'Clear the entire library?')}
+                : pendingDelete.kind === 'group'
+                  ? tr('Удалить группу?', 'Delete the group?')
+                  : pendingDelete.kind === 'folder'
+                    ? tr('Удалить папку?', 'Delete the folder?')
+                    : tr('Очистить всю библиотеку?', 'Clear the entire library?')}
             </div>
             <div className="mt-2 text-sm leading-relaxed text-white/65">
               {pendingDelete.kind === 'playlist' ? (
                 <>
                   {tr('Сет', 'Set')} <span className="font-medium text-white">«{pendingDelete.playlist.name}»</span>{' '}
                   {tr(`(${pendingDelete.playlist.tracks.length} треков) будет удалён из библиотеки. Аудиофайлы на диске останутся на месте.`, `(${pendingDelete.playlist.tracks.length} tracks) will be removed from the library. Audio files on disk will stay in place.`)}
+                </>
+              ) : pendingDelete.kind === 'group' ? (
+                <>
+                  {tr('Группа', 'Group')} <span className="font-medium text-white">«{pendingDelete.group.name}»</span>{' '}
+                  {tr('будет удалена. Все плейлисты внутри останутся в разделе «Плейлисты» без группы.', 'will be deleted. All playlists inside will remain ungrouped under Playlists.')}
                 </>
               ) : pendingDelete.kind === 'folder' ? (
                 <>

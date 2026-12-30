@@ -95,6 +95,14 @@ export const WORKSPACE_TOUR_STEPS: TourStep[] = [
     placement: 'bottom',
   },
   {
+    target: 'smart-set',
+    titleRu: 'Сборка сета',
+    titleEn: 'Smart set builder',
+    bodyRu: 'Автоматически выстраивает порядок треков по тональности (Camelot), темпу, энергии и груву, оценивая плавность переходов.',
+    bodyEn: 'Automatically arranges tracks by key (Camelot), tempo, energy, and groove with transition scoring.',
+    placement: 'bottom',
+  },
+  {
     target: 'convert',
     titleRu: 'Конвертация',
     titleEn: 'Conversion',

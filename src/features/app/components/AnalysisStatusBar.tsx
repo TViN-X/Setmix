@@ -1,8 +1,8 @@
-import { LoaderCircle, Sparkles, X } from 'lucide-react'
-import { AppProgress } from '../../../components/ui/progress'
+import { LoaderCircle, X } from 'lucide-react'
 import { useI18n } from '../../../lib/i18n'
 
 type AnalysisStatusBarProps = {
+  isAnalyzing: boolean
   analysisProgressCurrent: number
   analysisProgressTotal: number
   analysisCurrentStep: string
@@ -12,11 +12,11 @@ type AnalysisStatusBarProps = {
 }
 
 /**
- * Статусная строка анализа внизу приложения (под плеером). Заменяет прежнее
- * модальное окно с прогрессом: модалка выбора действий осталась, а сам ход
- * работы показывается здесь и не перекрывает таблицу.
+ * Компактная фиксированная статусная строка внизу приложения.
+ * Всегда занимает одну высоту (h-7), чтобы интерфейс не дёргался при старте/окончании анализа.
  */
 export function AnalysisStatusBar({
+  isAnalyzing,
   analysisProgressCurrent,
   analysisProgressTotal,
   analysisCurrentStep,
@@ -32,49 +32,66 @@ export function AnalysisStatusBar({
 
   return (
     <div
-      className="setmix-pop-in mt-3 shrink-0 rounded-xl border border-[rgb(var(--accent))]/35 bg-[linear-gradient(160deg,rgba(8,12,22,0.96),rgba(12,18,30,0.9))] px-3 py-2 shadow-[0_12px_32px_rgba(2,6,23,0.4)] backdrop-blur-md"
+      className="mt-1.5 flex h-7 shrink-0 items-center gap-2.5 rounded-lg border border-white/[0.07] bg-[#0a0e16]/90 px-2.5 text-[11px] text-white/60"
       role="status"
       aria-live="polite"
     >
-      <div className="flex items-center gap-3">
-        <LoaderCircle className="h-4 w-4 shrink-0 animate-spin text-[rgb(var(--accent))]" />
-        <Sparkles className="h-4 w-4 shrink-0 text-[rgb(var(--accent))]" />
-        <div className="min-w-0 flex-1">
-          <div className="flex items-baseline justify-between gap-3">
-            <div className="truncate text-xs font-semibold text-[rgb(var(--fg))]">
-              {tr('Анализ треков', 'Analyzing tracks')}
-              <span className="ml-1.5 font-mono text-[11px] font-normal text-[rgb(var(--muted))]">
-                {analysisProgressCurrent}/{analysisProgressTotal}
-              </span>
-              <span className="mx-1.5 text-[rgb(var(--muted))]">•</span>
-              <span className="font-normal text-[rgb(var(--muted))]">{analysisCurrentStep}</span>
-            </div>
-            <div className="shrink-0 font-mono text-[11px] tabular-nums text-[rgb(var(--muted))]">
-              {Math.round(pct)}%
-            </div>
+      {isAnalyzing ? (
+        <>
+          <LoaderCircle className="h-3.5 w-3.5 shrink-0 animate-spin text-sky-400" />
+          <span className="shrink-0 font-medium text-white/90">
+            {tr('Анализ', 'Analyzing')}{' '}
+            <span className="font-mono font-normal text-white/60 tabular-nums">
+              {analysisProgressCurrent}/{analysisProgressTotal}
+            </span>
+          </span>
+          {analysisCurrentStep ? (
+            <>
+              <span className="text-white/20">•</span>
+              <span className="shrink-0 truncate max-w-[200px] text-white/55">{analysisCurrentStep}</span>
+            </>
+          ) : null}
+          <div className="h-1.5 w-32 shrink-0 overflow-hidden rounded-full bg-white/[0.08]">
+            <div
+              className="h-full rounded-full bg-gradient-to-r from-sky-400 to-indigo-400 transition-[width] duration-200"
+              style={{ width: `${pct}%` }}
+            />
           </div>
-          <div className="mt-1.5">
-            <AppProgress value={pct} />
-          </div>
-        </div>
-        <div className="min-w-0 max-w-[38%] truncate text-xs text-[rgb(var(--muted))]" title={analysisCurrentFileName}>
-          {analysisCurrentFileName || tr('Подготовка списка файлов…', 'Preparing file list…')}
-        </div>
-        <button
-          type="button"
-          className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-[rgb(var(--danger))]/45 bg-[rgb(var(--danger))]/10 px-2 text-xs text-[rgb(var(--danger))] hover:bg-[rgb(var(--danger))]/20"
-          onClick={onCancel}
-          title={tr('Отменить анализ после текущей операции', 'Cancel analysis after current track')}
-        >
-          <X className="h-3.5 w-3.5" />
-          {tr('Отменить', 'Cancel')}
-        </button>
-      </div>
-      {analysisError ? (
-        <div className="mt-1.5 max-h-16 overflow-y-auto whitespace-pre-line text-[11px] text-[rgb(var(--danger))]">
-          {analysisError}
-        </div>
-      ) : null}
+          <span className="shrink-0 font-mono text-[10px] text-white/65 tabular-nums">
+            {Math.round(pct)}%
+          </span>
+          <span
+            className="min-w-0 flex-1 truncate text-right text-white/50"
+            title={analysisCurrentFileName}
+          >
+            {analysisCurrentFileName || tr('Подготовка списка файлов…', 'Preparing file list…')}
+          </span>
+          <button
+            type="button"
+            className="inline-flex h-5 shrink-0 items-center gap-1 rounded border border-red-400/35 bg-red-500/10 px-1.5 text-[10px] font-medium text-red-300 transition hover:bg-red-500/20"
+            onClick={onCancel}
+            title={tr('Отменить анализ после текущей операции', 'Cancel analysis after current track')}
+          >
+            <X className="h-3 w-3" />
+            {tr('Отменить', 'Cancel')}
+          </button>
+        </>
+      ) : analysisError ? (
+        <>
+          <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-red-400" />
+          <span className="min-w-0 flex-1 truncate text-red-300" title={analysisError}>
+            {analysisError}
+          </span>
+        </>
+      ) : (
+        <>
+          <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400/80" />
+          <span className="text-white/55">{tr('Готово', 'Ready')}</span>
+          <span className="ml-auto hidden text-[10px] text-white/30 sm:inline">
+            {tr('Анализ запускается в фоне и не блокирует работу с треками', 'Analysis runs in the background without blocking your workflow')}
+          </span>
+        </>
+      )}
     </div>
   )
 }

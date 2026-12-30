@@ -40,8 +40,15 @@ export const TrackMiniWave = memo(function TrackMiniWave({ bins, title }: { bins
           aria-hidden
         />
       ) : (
-        <div className="flex h-[34px] w-full max-w-[128px] items-center justify-center rounded-[4px] border border-dashed border-[rgb(var(--border))]/50 text-[10px] text-[rgb(var(--muted))]/70">
-          {title ? '—' : ''}
+        <div className="flex h-[34px] w-full max-w-[128px] items-center justify-center gap-[3px] rounded-[4px] border border-white/[0.06] bg-white/[0.015] px-2">
+          {[32, 58, 42, 76, 52, 86, 48, 64, 34].map((pct, i) => (
+            <span
+              key={i}
+              className="w-[3px] rounded-full bg-white/[0.14]"
+              style={{ height: `${Math.round((pct / 100) * 20)}px` }}
+              aria-hidden
+            />
+          ))}
         </div>
       )}
     </div>

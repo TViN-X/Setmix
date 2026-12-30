@@ -2,8 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
-import { CheckCircle2, Download, ExternalLink, FileAudio, RefreshCw, Settings, X } from 'lucide-react'
+import { CheckCircle2, Download, ExternalLink, FileAudio, FolderSearch, Keyboard, RefreshCw, Settings, X } from 'lucide-react'
 import { SettingsModal } from './features/app/components/SettingsModal'
+import { ShortcutsModal } from './features/app/components/ShortcutsModal'
 import { Button } from './components/ui/button'
 import { AppSelect } from './components/ui/select'
 import { AppProgress } from './components/ui/progress'
@@ -19,6 +20,7 @@ import { LibrarySidebar } from './features/playlists/LibrarySidebar'
 import { orderJobsByCamelot } from './features/set/camelot-order'
 import { SmartSearchBar } from './features/search/SmartSearchBar'
 import type { SearchTrackItem } from './features/search/smart-search'
+import { matchesWithLayout } from './features/search/smart-search'
 import {
   buildSet,
   evaluateSetTransitions,
@@ -69,11 +71,15 @@ import {
   jobFromPlaylistTrack,
   playlistNameError,
   playlistTrackFromJob,
+  readPlaylistGroups,
   resolvePlaylistTracks,
   samePlaylistSnapshot,
+  savePlaylistFolders,
   suggestPlaylistName,
+  writePlaylistGroups,
   type Playlist,
   type PlaylistFolder,
+  type PlaylistGroup,
   type PlaylistTrack,
 } from './features/playlists/playlists'
 
@@ -184,6 +190,7 @@ function App() {
   const [trackDragOverPlaylistId, setTrackDragOverPlaylistId] = useState<string | null>(null)
   const [newTracksAnalyzePrompt, setNewTracksAnalyzePrompt] = useState<{ jobIds: string[]; count: number } | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const [onboardingState, setOnboardingState] = useState<OnboardingState>(() => readOnboardingState())
   const [onboardingPhase, setOnboardingPhase] = useState<OnboardingPhase | null>(null)
   const completeOnboardingPhase = useCallback((phase: OnboardingPhase) => {
@@ -194,6 +201,12 @@ function App() {
       return next
     })
     setOnboardingPhase(null)
+  }, [])
+  const restartOnboardingTour = useCallback(() => {
+    const next: OnboardingState = { phase1Done: false, phase2Done: false }
+    writeOnboardingState(next)
+    setOnboardingState(next)
+    setOnboardingPhase('welcome')
   }, [])
   const [analyzeScope, setAnalyzeScope] = useState<
     | { kind: 'all' }
@@ -206,15 +219,20 @@ function App() {
     manualCount: 0,
     loading: false,
   })
+  const [analyzeScopeIncludeSubfolders, setAnalyzeScopeIncludeSubfolders] = useState(false)
   const analyzeScopeRef = useRef(analyzeScope)
   analyzeScopeRef.current = analyzeScope
   const analyzeScopeTokenRef = useRef(0)
+
+  useEffect(() => {
+    setAnalyzeScopeIncludeSubfolders(false)
+  }, [analyzeScope])
 
   // Подсчёт треков с ручной разметкой в выбранной области анализа (папка/плейлист/вся библиотека).
   useEffect(() => {
     const scope = analyzeScope
     const token = ++analyzeScopeTokenRef.current
-    setAnalyzeScopeManual({ checked: false, manualCount: 0, loading: scope != null })
+    setAnalyzeScopeManual((prev) => ({ checked: prev.checked && scope != null, manualCount: 0, loading: scope != null }))
     if (!scope) return
     let cancelled = false
     void (async () => {
@@ -225,19 +243,23 @@ function App() {
       if (scope.kind === 'playlist') {
         for (const t of scope.playlist.tracks) addPath(t.inputPath)
       } else if (scope.kind === 'folder') {
-        const ids = new Set<string>([scope.folder.id])
-        let added = true
-        while (added) {
-          added = false
-          for (const f of folders) {
-            if (f.parentId && ids.has(f.parentId) && !ids.has(f.id)) {
-              ids.add(f.id)
-              added = true
+        if (analyzeScopeIncludeSubfolders) {
+          const ids = new Set<string>([scope.folder.id])
+          let added = true
+          while (added) {
+            added = false
+            for (const f of folders) {
+              if (f.parentId && ids.has(f.parentId) && !ids.has(f.id)) {
+                ids.add(f.id)
+                added = true
+              }
             }
           }
-        }
-        for (const f of folders) {
-          if (ids.has(f.id)) for (const t of f.tracks ?? []) addPath(t.inputPath)
+          for (const f of folders) {
+            if (ids.has(f.id)) for (const t of f.tracks ?? []) addPath(t.inputPath)
+          }
+        } else {
+          for (const t of scope.folder.tracks ?? []) addPath(t.inputPath)
         }
       } else {
         for (const pl of playlists) for (const t of pl.tracks) addPath(t.inputPath)
@@ -251,14 +273,16 @@ function App() {
         const res = await Promise.all(chunk.map((p) => getTrackAnalysis(p).catch(() => null)))
         manual += res.filter((a) => a?.manualEdited).length
         if (cancelled || token !== analyzeScopeTokenRef.current) return
+        // Отдаём управление UI между пачками IPC, чтобы окно не подвисало.
+        await new Promise((r) => window.setTimeout(r, 0))
       }
       if (cancelled || token !== analyzeScopeTokenRef.current) return
-      setAnalyzeScopeManual({ checked: false, manualCount: manual, loading: false })
+      setAnalyzeScopeManual((prev) => ({ ...prev, manualCount: manual, loading: false }))
     })()
     return () => {
       cancelled = true
     }
-  }, [analyzeScope, playlists, folders, jobs])
+  }, [analyzeScope, analyzeScopeIncludeSubfolders, playlists, folders, jobs])
   const [bulkGenreJobs, setBulkGenreJobs] = useState<Job[] | null>(null)
   const [bulkGenreValue, setBulkGenreValue] = useState('')
   const [bulkGenreSaving, setBulkGenreSaving] = useState(false)
@@ -280,6 +304,68 @@ function App() {
   }, [pendingTrackRemove])
   const [activePlaylistId, setActivePlaylistId] = useState<string | null>(null)
   const [selectedFolderId, setSelectedFolderId] = useState<string | null>(null)
+  const [relinkTargets, setRelinkTargets] = useState<Job[] | null>(null)
+  const [relinkBusy, setRelinkBusy] = useState(false)
+  const pendingScrollPathRef = useRef<string | null>(null)
+  useEffect(() => {
+    const targetKey = pendingScrollPathRef.current
+    if (!targetKey) return
+    const norm = (p: string) => p.replace(/\\/g, '/').toLowerCase()
+    const match = jobs.find((j) => norm(j.inputPath) === targetKey)
+    if (!match) return
+    pendingScrollPathRef.current = null
+    setSelectedJobId(match.jobId)
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => {
+        const el = document.querySelector(`tr[data-job-id="${match.jobId}"]`) as HTMLElement | null
+        el?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      })
+    })
+  }, [jobs, setSelectedJobId])
+  const [playlistGroups, setPlaylistGroups] = useState<PlaylistGroup[]>(() => readPlaylistGroups())
+  const createPlaylistGroup = useCallback((name: string) => {
+    const clean = name.trim()
+    if (!clean) return
+    const nextGroup: PlaylistGroup = {
+      id: crypto.randomUUID(),
+      name: clean,
+      createdAt: Date.now(),
+    }
+    setPlaylistGroups((prev) => {
+      const next = [...prev, nextGroup].sort((a, b) => a.name.localeCompare(b.name, 'ru'))
+      writePlaylistGroups(next)
+      return next
+    })
+  }, [])
+  const renamePlaylistGroup = useCallback((id: string, name: string) => {
+    const clean = name.trim()
+    if (!clean) return
+    setPlaylistGroups((prev) => {
+      const next = prev
+        .map((g) => (g.id === id ? { ...g, name: clean } : g))
+        .sort((a, b) => a.name.localeCompare(b.name, 'ru'))
+      writePlaylistGroups(next)
+      return next
+    })
+  }, [])
+  const deletePlaylistGroup = useCallback(
+    async (id: string) => {
+      setPlaylistGroups((prev) => {
+        const next = prev.filter((g) => g.id !== id)
+        writePlaylistGroups(next)
+        return next
+      })
+      const affected = playlists.filter((p) => p.folderId === id)
+      for (const pl of affected) {
+        try {
+          await movePlaylistToFolder(pl.id, null)
+        } catch {
+          /* ignore */
+        }
+      }
+    },
+    [playlists, movePlaylistToFolder],
+  )
   const [draftJobs, setDraftJobs] = useState<Job[]>([])
   const [playlistNameTargetJobs, setPlaylistNameTargetJobs] = useState<Job[] | null>(null)
   // Снимок треков, от которого считается «есть несохранённые изменения».
@@ -911,7 +997,7 @@ function App() {
     return saveJobsToPlaylist(activePlaylist)
   }
 
-  async function createPlaylistFromCurrent(name: string): Promise<string | null> {
+  async function createPlaylistFromCurrent(name: string, groupId: string | null = null): Promise<string | null> {
     const blocked = playlistOpsBlockedReason()
     if (blocked) return blocked
     const targetJobs = playlistNameTargetJobs ?? jobs
@@ -919,7 +1005,7 @@ function App() {
     const err = playlistNameError(name, playlists, undefined, locale)
     if (err) return err
     try {
-      const saved = await saveNewPlaylist(name, targetJobs.map(playlistTrackFromJob))
+      const saved = await saveNewPlaylist(name, targetJobs.map(playlistTrackFromJob), groupId)
       if (!playlistNameTargetJobs) {
         setActivePlaylistId(saved.id)
         setSelectedFolderId(null)
@@ -976,8 +1062,7 @@ function App() {
 
   /** Загрузить сет в таблицу: перечитать метаданные с диска и заменить текущие треки. */
   async function loadPlaylistIntoTable(playlist: Playlist): Promise<string | null> {
-    const blocked = playlistOpsBlockedReason()
-    if (blocked) return blocked
+    if (isConverting) return tr('Дождитесь окончания конвертации', 'Wait for conversion to finish')
     if (tagEditorOpen) return tr('Сначала закройте редактор тегов', 'Close the tag editor first')
     if (isLoadingPlaylist) return tr('Подождите, идёт загрузка сета', 'Please wait, the set is loading')
     if (playlist.tracks.length === 0) {
@@ -1011,16 +1096,13 @@ function App() {
         loadedJobs = playlist.tracks.map(jobFromPlaylistTrack)
       }
       if (!fallbackUsed && missing.length > 0) {
-        return tr(`Не удалось найти файлы (${missing.length} из ${playlist.tracks.length}): ${missing
-          .slice(0, 3)
-          .map((p) => basename(p))
-          .join(', ')}${missing.length > 3 ? '…' : ''}. Верните файлы на место или сохраните сет заново.`, `Could not find files (${missing.length} of ${playlist.tracks.length}): ${missing
-          .slice(0, 3)
-          .map((p) => basename(p))
-          .join(', ')}${missing.length > 3 ? '…' : ''}. Put the files back or save the set again.`)
-      }
-      if (loadedJobs.length !== playlist.tracks.length) {
-        return tr(`Удалось прочитать только ${loadedJobs.length} из ${playlist.tracks.length} треков сета.`, `Only ${loadedJobs.length} of ${playlist.tracks.length} set tracks could be read.`)
+        setPlaylistNotice({
+          kind: 'error',
+          text: tr(
+            `Не найдено файлов: ${missing.length} из ${playlist.tracks.length}. Нажмите «Найти» в таблице, чтобы указать новое расположение.`,
+            `Missing files: ${missing.length} of ${playlist.tracks.length}. Click “Locate” in the table to specify their new location.`,
+          ),
+        })
       }
       // Плеер и анализ читают файлы через asset-протокол: после перезапуска приложения доступ нужно выдать заново.
       try {
@@ -1118,21 +1200,32 @@ function App() {
   }
 
   async function loadFolderIntoTable(folder: PlaylistFolder) {
-    if (playlistOpsBlockedReason() || playlistSaveBusy || isLoadingPlaylist) return
+    if (isConverting || playlistSaveBusy || isLoadingPlaylist) return
     setIsLoadingPlaylist(true)
     try {
       const collectedTracks: PlaylistTrack[] = folder.tracks ?? []
 
       let loadedJobs: Job[] = []
       if (collectedTracks.length > 0) {
+        let missingCount = 0
         try {
           const resolved = await resolvePlaylistTracks(collectedTracks)
           loadedJobs = resolved.jobs
+          missingCount = resolved.missing.length
         } catch {
           loadedJobs = collectedTracks.map(jobFromPlaylistTrack)
         }
+        if (missingCount > 0) {
+          setPlaylistNotice({
+            kind: 'error',
+            text: tr(
+              `Не найдено файлов в папке: ${missingCount}. Нажмите «Найти» в таблице для перепривязки.`,
+              `Missing files in folder: ${missingCount}. Click “Locate” in the table to relink.`,
+            ),
+          })
+        }
         try {
-          await grantPlaylistAssets(loadedJobs.map((j) => j.inputPath))
+          await grantPlaylistAssets(loadedJobs.filter((j) => !j.missing).map((j) => j.inputPath))
         } catch (e) {
           console.error('[playlists] grant folder assets failed', e)
         }
@@ -1153,6 +1246,125 @@ function App() {
       setIsLoadingPlaylist(false)
     }
   }
+
+  const applyRelinkMatches = useCallback(
+    async (matches: Map<string, string>, totalTargets: number) => {
+      if (matches.size === 0) {
+        setPlaylistNotice({
+          kind: 'error',
+          text: tr('Совпадений в выбранном месте не найдено', 'No matching files found in the selected location'),
+        })
+        return
+      }
+      const newPaths = Array.from(matches.values())
+      try {
+        await grantPlaylistAssets(newPaths)
+      } catch {
+        /* ignore */
+      }
+      const updatedJobs = jobs.map((j) => {
+        const nextPath = matches.get(j.jobId)
+        if (!nextPath) return j
+        return {
+          ...j,
+          inputPath: nextPath,
+          inputName: basename(nextPath),
+          missing: false,
+          errorMessage: undefined,
+        }
+      })
+      setJobs(updatedJobs)
+
+      if (selectedFolderId) {
+        const nextFolders = folders.map((f) => {
+          if (f.id !== selectedFolderId) return f
+          const byOld = new Map<string, string>()
+          for (const j of jobs) {
+            const np = matches.get(j.jobId)
+            if (np) byOld.set(j.inputPath.replace(/\\/g, '/').toLowerCase(), np)
+          }
+          return {
+            ...f,
+            tracks: (f.tracks ?? []).map((t) => {
+              const np = byOld.get(t.inputPath.replace(/\\/g, '/').toLowerCase())
+              return np ? { ...t, inputPath: np, inputName: basename(np) } : t
+            }),
+          }
+        })
+        try {
+          await savePlaylistFolders(nextFolders)
+          await refreshPlaylists()
+        } catch {
+          /* ignore */
+        }
+      }
+
+      setPlaylistNotice({
+        kind: 'ok',
+        text: tr(
+          `Найдено и перепривязано: ${matches.size} из ${totalTargets}`,
+          `Found and relinked: ${matches.size} of ${totalTargets}`,
+        ),
+      })
+    },
+    [jobs, selectedFolderId, folders, refreshPlaylists, tr],
+  )
+
+  const handleRelinkSingleFile = useCallback(
+    async (target: Job) => {
+      setRelinkBusy(true)
+      try {
+        const picked = await pickAudioFiles()
+        const file = picked[0]
+        if (!file) return
+        const m = new Map<string, string>([[target.jobId, file]])
+        setRelinkTargets(null)
+        await applyRelinkMatches(m, 1)
+      } catch (e) {
+        setPlaylistNotice({ kind: 'error', text: String(e) })
+      } finally {
+        setRelinkBusy(false)
+      }
+    },
+    [applyRelinkMatches],
+  )
+
+  const handleRelinkFolderScan = useCallback(
+    async (targets: Job[]) => {
+      setRelinkBusy(true)
+      try {
+        const dir = await pickOutputFolder()
+        if (!dir) return
+        const scan = await scanDroppedPaths([dir])
+        const allFiles: string[] = [...scan.audioFiles]
+        const walk = (node: DroppedFolderNode) => {
+          allFiles.push(...node.audioFiles)
+          for (const sub of node.subfolders) walk(sub)
+        }
+        for (const f of scan.folders) walk(f)
+
+        const byName = new Map<string, string>()
+        for (const p of allFiles) {
+          const key = basename(p).toLowerCase()
+          if (!byName.has(key)) byName.set(key, p)
+        }
+
+        const matches = new Map<string, string>()
+        for (const t of targets) {
+          const nameKey = basename(t.inputPath || t.inputName).toLowerCase()
+          const found = byName.get(nameKey)
+          if (found) matches.set(t.jobId, found)
+        }
+        setRelinkTargets(null)
+        await applyRelinkMatches(matches, targets.length)
+      } catch (e) {
+        setPlaylistNotice({ kind: 'error', text: String(e) })
+      } finally {
+        setRelinkBusy(false)
+      }
+    },
+    [applyRelinkMatches],
+  )
 
   function openBulkGenreModal(targetJobs: Job[]) {
     if (targetJobs.length === 0) return
@@ -1212,7 +1424,7 @@ function App() {
   }
 
   function detachActivePlaylist() {
-    if (playlistOpsBlockedReason() || playlistSaveBusy || isLoadingPlaylist) return
+    if (isConverting || playlistSaveBusy || isLoadingPlaylist) return
     if (activePlaylist && activePlaylistDirty) {
       setPlaylistNotice({
         kind: 'ok',
@@ -1455,8 +1667,15 @@ function App() {
       if (tagEditorOpen || beatGridJobId != null) return
       if (playlistLibraryOpen || playlistNameDialogOpen) return
       if (taskContextMenu) return
-      if (!playingJob || jobs.length === 0) return
       if (isTypingTarget(e.target)) return
+      if (e.key === '?' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (!settingsOpen && !updateModalOpen) {
+          e.preventDefault()
+          setShortcutsOpen((v) => !v)
+        }
+        return
+      }
+      if (!playingJob || jobs.length === 0) return
 
       // Чтобы пробел не скроллил страницу и не триггерил "клик по фокусу".
       if (e.code === 'Space' || e.key === ' ') {
@@ -1592,18 +1811,37 @@ function App() {
                       const foundInCurrent = jobs.find((j) => norm(j.inputPath) === track.key)
                       if (foundInCurrent) {
                         setSelectedJobId(foundInCurrent.jobId)
+                        window.requestAnimationFrame(() => {
+                          const el = document.querySelector(`tr[data-job-id="${foundInCurrent.jobId}"]`) as HTMLElement | null
+                          el?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+                        })
+                        return
+                      }
+                      const folder = folders.find((f) =>
+                        (f.tracks ?? []).some((t) => norm(t.inputPath) === track.key),
+                      )
+                      if (folder) {
+                        pendingScrollPathRef.current = track.key
+                        void loadFolderIntoTable(folder)
                         return
                       }
                       if (track.playlistIds[0]) {
                         const pl = playlists.find((p) => p.id === track.playlistIds[0])
                         if (pl) {
+                          pendingScrollPathRef.current = track.key
                           void loadPlaylistIntoTable(pl).then((err) => {
-                            if (err) setPlaylistNotice({ kind: 'error', text: err })
+                            if (err) {
+                              pendingScrollPathRef.current = null
+                              setPlaylistNotice({ kind: 'error', text: err })
+                            }
                           })
                           return
                         }
                       }
-                      addJobsToDraft([jobFromPlaylistTrack(track.trackSnapshot)])
+                      if (track.inDraft) {
+                        pendingScrollPathRef.current = track.key
+                        detachActivePlaylist()
+                      }
                     }}
                     onPlayTrack={(track: SearchTrackItem) => {
                       const norm = (p: string) => p.replace(/\\/g, '/').toLowerCase()
@@ -1622,123 +1860,99 @@ function App() {
                   />
                 </div>
               </div>
+
+              <div className="relative z-30 ml-auto flex shrink-0 items-center gap-1">
+                <button
+                  type="button"
+                  data-tour="updates"
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onClick={() => {
+                    setUpdateModalOpen(true)
+                    if (!updateInfo && !updateChecking) void handleCheckUpdate(false)
+                  }}
+                  className={cn(
+                    'mr-1 flex h-7 items-center gap-1.5 rounded-lg border px-2 font-mono text-[11px] font-medium transition',
+                    updateInfo?.hasUpdate
+                      ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-200 shadow-[0_0_12px_rgba(16,185,129,0.2)] hover:bg-emerald-500/25'
+                      : 'border-white/10 bg-white/[0.04] text-white/60 hover:bg-white/10 hover:text-white',
+                  )}
+                  title={
+                    updateInfo?.hasUpdate
+                      ? tr(`Доступно обновление v${updateInfo.latestVersion}`, `Update available: v${updateInfo.latestVersion}`)
+                      : tr('Проверить обновления с GitHub', 'Check for updates on GitHub')
+                  }
+                >
+                  {updateInfo?.hasUpdate ? (
+                    <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
+                  ) : null}
+                  <span>v{APP_VERSION}</span>
+                  {updateInfo?.hasUpdate ? (
+                    <span className="hidden text-[10px] font-sans font-semibold sm:inline">
+                      → v{updateInfo.latestVersion}
+                    </span>
+                  ) : null}
+                </button>
+
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onClick={() => setShortcutsOpen(true)}
+                  className="mr-0.5 grid h-7 w-7 place-items-center rounded-lg border border-white/10 bg-white/[0.04] text-white/65 transition hover:bg-white/10 hover:text-white"
+                  title={tr('Горячие клавиши (?)', 'Keyboard shortcuts (?)')}
+                  aria-label={tr('Горячие клавиши', 'Keyboard shortcuts')}
+                >
+                  <Keyboard className="h-3.5 w-3.5" />
+                </button>
+
+                <button
+                  type="button"
+                  data-tour="settings"
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onClick={() => setSettingsOpen(true)}
+                  className="mr-1.5 grid h-7 w-7 place-items-center rounded-lg border border-white/10 bg-white/[0.04] text-white/65 transition hover:bg-white/10 hover:text-white"
+                  title={tr('Настройки', 'Settings')}
+                  aria-label={tr('Настройки', 'Settings')}
+                >
+                  <Settings className="h-3.5 w-3.5" />
+                </button>
+
+                <button
+                  type="button"
+                  className="grid h-8 w-8 place-items-center rounded-md text-[rgb(var(--muted))] hover:bg-black/10 hover:text-[rgb(var(--fg))] dark:hover:bg-white/10"
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onClick={() => void onMinimizeWindow()}
+                  aria-label={tr('Свернуть', 'Minimize')}
+                >
+                  <WindowMinimizeIcon className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  className="grid h-8 w-8 place-items-center rounded-md text-[rgb(var(--muted))] hover:bg-black/10 hover:text-[rgb(var(--fg))] dark:hover:bg-white/10"
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onClick={() => void onToggleMaximizeWindow()}
+                  aria-label={isWindowMaximized ? tr('Восстановить', 'Restore') : tr('Развернуть', 'Maximize')}
+                >
+                  {isWindowMaximized ? <WindowRestoreIcon className="h-4 w-4" /> : <WindowMaximizeIcon className="h-4 w-4" />}
+                </button>
+                <button
+                  type="button"
+                  className="grid h-8 w-8 place-items-center rounded-md text-[rgb(var(--muted))] hover:bg-[rgb(var(--danger))]/20 hover:text-[rgb(var(--danger))]"
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onClick={() => void onCloseWindow()}
+                  aria-label={tr('Закрыть', 'Close')}
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
             </div>
           </div>
         </header>
 
-        <div className="absolute right-2 top-2 z-30 flex items-center gap-1">
-          <button
-            type="button"
-            data-tour="updates"
-            onMouseDown={(e) => e.stopPropagation()}
-            onClick={() => {
-              setUpdateModalOpen(true)
-              if (!updateInfo && !updateChecking) void handleCheckUpdate(false)
-            }}
-            className={cn(
-              'mr-1 flex h-7 items-center gap-1.5 rounded-lg border px-2 font-mono text-[11px] font-medium transition',
-              updateInfo?.hasUpdate
-                ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-200 shadow-[0_0_12px_rgba(16,185,129,0.2)] hover:bg-emerald-500/25'
-                : 'border-white/10 bg-white/[0.04] text-white/60 hover:bg-white/10 hover:text-white',
-            )}
-            title={
-              updateInfo?.hasUpdate
-                ? tr(`Доступно обновление v${updateInfo.latestVersion}`, `Update available: v${updateInfo.latestVersion}`)
-                : tr('Проверить обновления с GitHub', 'Check for updates on GitHub')
-            }
-          >
-            {updateInfo?.hasUpdate ? (
-              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
-            ) : null}
-            <span>v{APP_VERSION}</span>
-            {updateInfo?.hasUpdate ? (
-              <span className="hidden text-[10px] font-sans font-semibold sm:inline">
-                → v{updateInfo.latestVersion}
-              </span>
-            ) : null}
-          </button>
-
-          <button
-            type="button"
-            data-tour="settings"
-            onMouseDown={(e) => e.stopPropagation()}
-            onClick={() => setSettingsOpen(true)}
-            className="mr-1.5 grid h-7 w-7 place-items-center rounded-lg border border-white/10 bg-white/[0.04] text-white/65 transition hover:bg-white/10 hover:text-white"
-            title={tr('Настройки', 'Settings')}
-            aria-label={tr('Настройки', 'Settings')}
-          >
-            <Settings className="h-3.5 w-3.5" />
-          </button>
-
-          <button
-            type="button"
-            className="grid h-8 w-8 place-items-center rounded-md text-[rgb(var(--muted))] hover:bg-black/10 hover:text-[rgb(var(--fg))] dark:hover:bg-white/10"
-            onMouseDown={(e) => e.stopPropagation()}
-            onClick={() => void onMinimizeWindow()}
-            aria-label={tr('Свернуть', 'Minimize')}
-          >
-            <WindowMinimizeIcon className="h-4 w-4" />
-          </button>
-          <button
-            type="button"
-            className="grid h-8 w-8 place-items-center rounded-md text-[rgb(var(--muted))] hover:bg-black/10 hover:text-[rgb(var(--fg))] dark:hover:bg-white/10"
-            onMouseDown={(e) => e.stopPropagation()}
-            onClick={() => void onToggleMaximizeWindow()}
-            aria-label={isWindowMaximized ? tr('Восстановить', 'Restore') : tr('Развернуть', 'Maximize')}
-          >
-            {isWindowMaximized ? <WindowRestoreIcon className="h-4 w-4" /> : <WindowMaximizeIcon className="h-4 w-4" />}
-          </button>
-          <button
-            type="button"
-            className="grid h-8 w-8 place-items-center rounded-md text-[rgb(var(--muted))] hover:bg-[rgb(var(--danger))]/20 hover:text-[rgb(var(--danger))]"
-            onMouseDown={(e) => e.stopPropagation()}
-            onClick={() => void onCloseWindow()}
-            aria-label={tr('Закрыть', 'Close')}
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-
-        {beatGridJobId != null ? (
-          <div className="relative mt-3 min-h-0 flex-1 overflow-hidden rounded-2xl border border-white/10">
-            <BeatGridEditorModal
-              open
-              job={jobs.find((j) => j.jobId === beatGridJobId) ?? null}
-              sharedAudioRef={audioRef}
-              onClose={(handoff) => {
-                const closingJob = jobs.find((j) => j.jobId === beatGridJobId) ?? null
-                setBeatGridJobId(null)
-                setBeatGridHandoff({ timeMs: 0, playing: false })
-                if (closingJob && handoff) {
-                  resumeJobAt(closingJob, handoff.timeMs, handoff.playing, handoff.blobUrl)
-                }
-              }}
-              volume={volume}
-              onVolumeChange={changeVolume}
-              onToggleMute={onToggleMute}
-              initialTimeMs={beatGridHandoff.timeMs}
-              initialPlaying={beatGridHandoff.playing}
-              onAnalysisSynced={(jobId, bpm) => {
-                // Единая система анализа: BPM, посчитанный/прочитанный в
-                // редакторе, уходит в таблицу, если там его нет или он иной.
-                setJobs((cur) =>
-                  cur.map((j) => {
-                    if (j.jobId !== jobId) return j
-                    const curNum = Number((j.analysisBpm ?? '').trim().replace(',', '.'))
-                    if (Number.isFinite(curNum) && Math.abs(curNum - bpm) < 0.005) return j
-                    return { ...j, analysisBpm: String(Math.round(bpm * 100) / 100) }
-                  }),
-                )
-                bumpAnalysisRevision(jobId)
-              }}
-            />
-          </div>
-        ) : (
-        <>
         <section className="mt-3 flex min-h-0 flex-1 gap-3 overflow-hidden">
           <LibrarySidebar
             forceExpand={onboardingPhase === 'welcome'}
             playlists={playlists}
+            groups={playlistGroups}
             folders={folders}
             activePlaylistId={activePlaylist?.id ?? null}
             activePlaylistDirty={activePlaylistDirty}
@@ -1781,6 +1995,9 @@ function App() {
                 setPlaylistNotice({ kind: 'error', text: String(e) })
               }
             }}
+            onCreateGroup={createPlaylistGroup}
+            onRenameGroup={renamePlaylistGroup}
+            onDeleteGroup={deletePlaylistGroup}
             onCreateFolder={async (name, parentId) => {
               try {
                 await createFolder(name, parentId)
@@ -1850,6 +2067,7 @@ function App() {
             onCreateSetFromJobs={(subset) => openNewPlaylistDialog(subset)}
             onEditGenreForJobs={openBulkGenreModal}
             onRemoveJob={onRemoveJob}
+            onRelinkTracks={(targets) => setRelinkTargets(targets)}
             onToggleRowPlayback={onToggleRowPlayback}
             onPlayRow={onPlayRow}
             persistRatingForJob={persistRatingForJob}
@@ -1916,20 +2134,51 @@ function App() {
             onClose={stopPlayback}
           />
         ) : null}
-        </>
-        )}
 
-        {/* Статусная строка анализа: внизу приложения, под плеером. */}
-        {isAnalyzingFiles ? (
-          <AnalysisStatusBar
-            analysisProgressCurrent={analysisProgressCurrent}
-            analysisProgressTotal={analysisProgressTotal}
-            analysisCurrentStep={analysisCurrentStep}
-            analysisCurrentFileName={analysisCurrentFileName}
-            analysisError={analysisError}
-            onCancel={cancelAnalysis}
+        {beatGridJobId != null ? (
+          <BeatGridEditorModal
+            open
+            job={jobs.find((j) => j.jobId === beatGridJobId) ?? null}
+            sharedAudioRef={audioRef}
+            onClose={(handoff) => {
+              const closingJob = jobs.find((j) => j.jobId === beatGridJobId) ?? null
+              setBeatGridJobId(null)
+              setBeatGridHandoff({ timeMs: 0, playing: false })
+              if (closingJob && handoff) {
+                resumeJobAt(closingJob, handoff.timeMs, handoff.playing, handoff.blobUrl)
+              }
+            }}
+            volume={volume}
+            onVolumeChange={changeVolume}
+            onToggleMute={onToggleMute}
+            initialTimeMs={beatGridHandoff.timeMs}
+            initialPlaying={beatGridHandoff.playing}
+            onAnalysisSynced={(jobId, bpm) => {
+              // Единая система анализа: BPM, посчитанный/прочитанный в
+              // редакторе, уходит в таблицу, если там его нет или он иной.
+              setJobs((cur) =>
+                cur.map((j) => {
+                  if (j.jobId !== jobId) return j
+                  const curNum = Number((j.analysisBpm ?? '').trim().replace(',', '.'))
+                  if (Number.isFinite(curNum) && Math.abs(curNum - bpm) < 0.005) return j
+                  return { ...j, analysisBpm: String(Math.round(bpm * 100) / 100) }
+                }),
+              )
+              bumpAnalysisRevision(jobId)
+            }}
           />
         ) : null}
+
+        {/* Фиксированная компактная статусная строка внизу приложения. */}
+        <AnalysisStatusBar
+          isAnalyzing={isAnalyzingFiles}
+          analysisProgressCurrent={analysisProgressCurrent}
+          analysisProgressTotal={analysisProgressTotal}
+          analysisCurrentStep={analysisCurrentStep}
+          analysisCurrentFileName={analysisCurrentFileName}
+          analysisError={analysisError}
+          onCancel={cancelAnalysis}
+        />
         {/* footer removed (conversion status now in modal) */}
       </div>
       <TrackContextMenu
@@ -2311,6 +2560,7 @@ function App() {
         )}
         initialName={newPlaylistInitialName}
         confirmLabel={tr('Создать сет', 'Create set')}
+        groups={playlistGroups}
         onCancel={() => setPlaylistNameDialogOpen(false)}
         onSubmit={createPlaylistFromCurrent}
       />
@@ -2334,7 +2584,7 @@ function App() {
       {bulkGenreJobs ? (() => {
         const query = bulkGenreValue.trim().toLowerCase()
         const filteredGenres = query
-          ? STATIC_GENRES.filter((g) => g.toLowerCase().includes(query)).slice(0, 60)
+          ? STATIC_GENRES.filter((g) => matchesWithLayout(g, query)).slice(0, 60)
           : STATIC_GENRES.slice(0, 60)
         return (
           <div
@@ -2571,25 +2821,29 @@ function App() {
             if (analyzeScope.kind === 'playlist') {
               for (const t of analyzeScope.playlist.tracks) addUnique(t)
             } else if (analyzeScope.kind === 'folder') {
-              const collectFolderIds = (rootId: string): Set<string> => {
-                const ids = new Set<string>([rootId])
-                let added = true
-                while (added) {
-                  added = false
-                  for (const f of folders) {
-                    if (f.parentId && ids.has(f.parentId) && !ids.has(f.id)) {
-                      ids.add(f.id)
-                      added = true
+              if (analyzeScopeIncludeSubfolders) {
+                const collectFolderIds = (rootId: string): Set<string> => {
+                  const ids = new Set<string>([rootId])
+                  let added = true
+                  while (added) {
+                    added = false
+                    for (const f of folders) {
+                      if (f.parentId && ids.has(f.parentId) && !ids.has(f.id)) {
+                        ids.add(f.id)
+                        added = true
+                      }
                     }
                   }
+                  return ids
                 }
-                return ids
-              }
-              const targetIds = collectFolderIds(analyzeScope.folder.id)
-              for (const folder of folders) {
-                if (targetIds.has(folder.id)) {
-                  for (const t of folder.tracks ?? []) addUnique(t)
+                const targetIds = collectFolderIds(analyzeScope.folder.id)
+                for (const folder of folders) {
+                  if (targetIds.has(folder.id)) {
+                    for (const t of folder.tracks ?? []) addUnique(t)
+                  }
                 }
+              } else {
+                for (const t of analyzeScope.folder.tracks ?? []) addUnique(t)
               }
             } else {
               for (const pl of playlists) {
@@ -2703,6 +2957,19 @@ function App() {
                       )}
                     </span>
                   </div>
+                  {analyzeScope.kind === 'folder' ? (
+                    <label className="mt-3 flex cursor-pointer items-center gap-2.5 rounded-xl border border-white/[0.1] bg-white/[0.04] px-3 py-2 text-xs text-white/85 transition hover:bg-white/[0.07]">
+                      <input
+                        type="checkbox"
+                        className="app-checkbox shrink-0 cursor-pointer"
+                        checked={analyzeScopeIncludeSubfolders}
+                        onChange={(e) => setAnalyzeScopeIncludeSubfolders(e.target.checked)}
+                      />
+                      <span>
+                        {tr('Включая подпапки', 'Include subfolders')}
+                      </span>
+                    </label>
+                  ) : null}
                   {manualCount > 0 ? (
                     <label className="mt-3 flex cursor-pointer items-start gap-2.5 rounded-xl border border-amber-400/25 bg-amber-500/10 px-3 py-2.5 text-xs text-amber-100">
                       <input
@@ -2765,6 +3032,13 @@ function App() {
       <SettingsModal
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
+        onRestartTour={restartOnboardingTour}
+        hasUpdate={Boolean(updateInfo?.hasUpdate)}
+        latestVersion={updateInfo?.latestVersion ?? null}
+        onCheckUpdates={() => {
+          setUpdateModalOpen(true)
+          if (!updateInfo && !updateChecking) void handleCheckUpdate(false)
+        }}
         canClearLibrary={playlists.length > 0 || folders.length > 0}
         busy={playlistSaveBusy || isLoadingPlaylist || isConverting || isAnalyzingFiles}
         onDatabaseRestored={async () => {
@@ -2918,6 +3192,99 @@ function App() {
                   </button>
                 ) : null}
               </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+
+      {relinkTargets ? (
+        <div
+          className="fixed inset-0 z-[265] grid place-items-center bg-black/70 p-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          onMouseDown={() => {
+            if (!relinkBusy) setRelinkTargets(null)
+          }}
+        >
+          <div
+            className="setmix-pop-in w-[min(440px,92vw)] rounded-2xl border border-white/[0.12] bg-[#0d1424]/95 p-5 shadow-[0_24px_64px_rgba(0,0,0,0.75)]"
+            onMouseDown={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <span className="grid h-8 w-8 shrink-0 place-items-center rounded-xl bg-amber-500/15 text-amber-300 ring-1 ring-amber-400/30">
+                  <FolderSearch className="h-4 w-4" />
+                </span>
+                <div>
+                  <div className="text-sm font-semibold text-white">
+                    {relinkTargets.length === 1
+                      ? tr('Найти перемещённый трек', 'Locate moved track')
+                      : tr(`Массовый поиск треков (${relinkTargets.length})`, `Bulk locate tracks (${relinkTargets.length})`)}
+                  </div>
+                  <div className="text-[11px] text-white/45">
+                    {relinkTargets.length === 1
+                      ? relinkTargets[0]!.inputName || basename(relinkTargets[0]!.inputPath)
+                      : tr('Укажите папку, в которой нужно найти файлы', 'Choose a folder to search for missing files')}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={relinkBusy}
+                onClick={() => setRelinkTargets(null)}
+                className="grid h-7 w-7 place-items-center rounded-lg text-white/45 hover:bg-white/10 hover:text-white disabled:opacity-40"
+                aria-label={tr('Закрыть', 'Close')}
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <p className="mt-3 text-xs leading-relaxed text-white/60">
+              {relinkTargets.length === 1
+                ? tr(
+                    'Можно выбрать конкретный файл вручную или указать папку — Setmix найдёт трек рекурсивно по имени файла.',
+                    'You can pick the exact file manually or select a folder — Setmix will scan it recursively by filename.',
+                  )
+                : tr(
+                    'Setmix рекурсивно просканирует выбранную папку и автоматически перепривяжет все найденные треки по имени файла.',
+                    'Setmix will scan the selected folder recursively and automatically relink all matching tracks by filename.',
+                  )}
+            </p>
+
+            <div className="mt-4 flex flex-wrap justify-end gap-2">
+              <button
+                type="button"
+                disabled={relinkBusy}
+                onClick={() => setRelinkTargets(null)}
+                className="h-9 rounded-lg border border-white/12 bg-white/[0.04] px-3 text-xs font-medium text-white/80 transition hover:bg-white/10 disabled:opacity-40"
+              >
+                {tr('Отмена', 'Cancel')}
+              </button>
+              {relinkTargets.length === 1 ? (
+                <button
+                  type="button"
+                  disabled={relinkBusy}
+                  onClick={() => void handleRelinkSingleFile(relinkTargets[0]!)}
+                  className="h-9 rounded-lg border border-white/15 bg-white/[0.08] px-3.5 text-xs font-semibold text-white transition hover:bg-white/15 disabled:opacity-40"
+                >
+                  {tr('Выбрать файл…', 'Pick file…')}
+                </button>
+              ) : null}
+              <button
+                type="button"
+                disabled={relinkBusy}
+                onClick={() => void handleRelinkFolderScan(relinkTargets)}
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-gradient-to-r from-amber-500 to-orange-500 px-3.5 text-xs font-semibold text-slate-950 transition hover:brightness-110 disabled:opacity-40"
+              >
+                <FolderSearch className="h-3.5 w-3.5" />
+                {relinkBusy
+                  ? tr('Поиск…', 'Searching…')
+                  : relinkTargets.length === 1
+                    ? tr('Найти в папке…', 'Search folder…')
+                    : tr('Найти все в папке…', 'Search all in folder…')}
+              </button>
             </div>
           </div>
         </div>

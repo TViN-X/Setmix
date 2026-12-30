@@ -37,6 +37,37 @@ export interface PlaylistFolder {
   tracks?: PlaylistTrack[]
 }
 
+/** Группа для организации плейлистов в дереве (например, «Техно»). */
+export interface PlaylistGroup {
+  id: string
+  name: string
+  createdAt: number
+}
+
+const PLAYLIST_GROUPS_KEY = 'setmix:playlist-groups:v1'
+
+export function readPlaylistGroups(): PlaylistGroup[] {
+  try {
+    const raw = window.localStorage.getItem(PLAYLIST_GROUPS_KEY)
+    if (!raw) return []
+    const parsed = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return []
+    return parsed
+      .filter((g): g is PlaylistGroup => Boolean(g && typeof g.id === 'string' && typeof g.name === 'string'))
+      .sort((a, b) => a.name.localeCompare(b.name, 'ru'))
+  } catch {
+    return []
+  }
+}
+
+export function writePlaylistGroups(groups: PlaylistGroup[]): void {
+  try {
+    window.localStorage.setItem(PLAYLIST_GROUPS_KEY, JSON.stringify(groups))
+  } catch {
+    /* ignore */
+  }
+}
+
 export const MAX_PLAYLIST_NAME_LENGTH = 80
 
 export function normalizePlaylistName(raw: string) {
@@ -166,6 +197,21 @@ export async function resolvePlaylistTracks(
     const info = byPath.get(track.inputPath)
     if (!info) {
       if (!missing.includes(track.inputPath)) missing.push(track.inputPath)
+      jobs.push({
+        ...jobFromPlaylistTrack({
+          inputPath: track.inputPath,
+          inputName: track.inputName || basename(track.inputPath),
+          inputBytes: track.inputBytes ?? 0,
+          inputDurationSeconds: track.inputDurationSeconds ?? null,
+          artist: track.artist ?? null,
+          title: track.title ?? null,
+          analysisBpm: track.analysisBpm ?? null,
+          analysisCamelotKey: track.analysisCamelotKey ?? null,
+          rating: track.rating ?? null,
+          genre: track.genre ?? null,
+        }),
+        missing: true,
+      })
       continue
     }
     // Сохранённые значения — запасной вариант, если у файла нет тегов.

@@ -39,6 +39,33 @@ interface ParsedQuery {
   terms: string[]
 }
 
+const EN_LAYOUT = "`qwertyuiop[]asdfghjkl;'zxcvbnm,./"
+const RU_LAYOUT = "ёйцукенгшщзхъфывапролджэячсмитьбю."
+
+const EN_TO_RU = new Map<string, string>()
+const RU_TO_EN = new Map<string, string>()
+for (let i = 0; i < EN_LAYOUT.length; i++) {
+  EN_TO_RU.set(EN_LAYOUT[i]!, RU_LAYOUT[i]!)
+  RU_TO_EN.set(RU_LAYOUT[i]!, EN_LAYOUT[i]!)
+}
+
+export function swapKeyboardLayout(text: string): string {
+  let out = ''
+  for (const ch of text.toLowerCase()) {
+    out += RU_TO_EN.get(ch) ?? EN_TO_RU.get(ch) ?? ch
+  }
+  return out
+}
+
+export function matchesWithLayout(haystack: string, needle: string): boolean {
+  const lowHay = haystack.toLowerCase()
+  const lowNeed = needle.toLowerCase()
+  if (!lowNeed) return true
+  if (lowHay.includes(lowNeed)) return true
+  const swapped = swapKeyboardLayout(lowNeed)
+  return swapped !== lowNeed && lowHay.includes(swapped)
+}
+
 export function parseSmartQuery(raw: string): ParsedQuery {
   const tokens = raw
     .trim()
@@ -87,8 +114,9 @@ export function parseSmartQuery(raw: string): ParsedQuery {
       }
     }
 
-    // Camelot key: 1A..12B
-    const keyMatch = /^(1[0-2]|[1-9])([ab])$/.exec(low)
+    // Camelot key: 1A..12B (также с русской раскладкой: 8а / 8в → 8A / 8B)
+    const keyCandidate = low.replace(/а$/, 'a').replace(/в$/, 'b')
+    const keyMatch = /^(1[0-2]|[1-9])([ab])$/.exec(keyCandidate)
     if (keyMatch) {
       keys.push(`${keyMatch[1]}${keyMatch[2].toUpperCase()}`)
       continue
@@ -252,7 +280,7 @@ export function runSmartSearch(
     }
   }
 
-  const matchTerms = (haystack: string) => q.terms.every((t) => haystack.includes(t))
+  const matchTerms = (haystack: string) => q.terms.every((t) => matchesWithLayout(haystack, t))
 
   const matchedPlaylists =
     hasFilters

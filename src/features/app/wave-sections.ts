@@ -232,3 +232,54 @@ export function moveSectionEdge(
   next[lastIdx] = { ...sec, endMs: rounded, bars }
   return next
 }
+
+/**
+ * Выравнивает существующие секции структуры под обновлённую сетку (BPM / первый бит),
+ * сохраняя их порядок и типы, чтобы границы снова лежали ровно на тактовых линиях.
+ */
+export function alignSectionsToGrid(
+  sections: TrackSection[],
+  prevFirstBeatMs: number,
+  nextFirstBeatMs: number,
+  nextBpm: number,
+  durationMs: number,
+): TrackSection[] {
+  if (!sections || sections.length === 0 || !Number.isFinite(nextBpm) || nextBpm <= 0) {
+    return sections
+  }
+  const dur = Math.max(0, durationMs)
+  const barMs = (60_000 / nextBpm) * 4
+  if (!Number.isFinite(barMs) || barMs <= 0) return sections
+
+  const rawDelta = nextFirstBeatMs - prevFirstBeatMs
+  const phaseShift = rawDelta - Math.round(rawDelta / barMs) * barMs
+  const minGap = dur >= sections.length * barMs ? barMs : Math.min(MIN_SECTION_MS, dur / Math.max(1, sections.length * 2))
+
+  const round1 = (v: number) => Math.round(v * 10) / 10
+  const clampMs = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), hi)
+
+  const boundaries: number[] = new Array(sections.length + 1)
+  const origFirstStart = sections[0]!.startMs
+  boundaries[0] =
+    origFirstStart <= barMs * 0.5
+      ? 0
+      : round1(clampMs(nextFirstBeatMs + Math.round((origFirstStart + phaseShift - nextFirstBeatMs) / barMs) * barMs, 0, dur))
+  boundaries[sections.length] = round1(dur)
+
+  for (let i = 1; i < sections.length; i++) {
+    const rawTarget = sections[i - 1]!.endMs + phaseShift
+    const k = Math.round((rawTarget - nextFirstBeatMs) / barMs)
+    const snapped = nextFirstBeatMs + k * barMs
+    const lo = boundaries[i - 1]! + minGap
+    const hi = dur - (sections.length - i) * minGap
+    boundaries[i] = round1(lo <= hi ? clampMs(snapped, lo, hi) : (boundaries[i - 1]! + dur) / 2)
+  }
+
+  return sections.map((sec, i) => {
+    const startMs = boundaries[i]!
+    const endMs = boundaries[i + 1]!
+    const startBar = Math.round((startMs - nextFirstBeatMs) / barMs)
+    const bars = Math.max(1, Math.round((endMs - startMs) / barMs))
+    return { ...sec, startMs, endMs, startBar, bars }
+  })
+}

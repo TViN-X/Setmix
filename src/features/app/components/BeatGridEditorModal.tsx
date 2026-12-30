@@ -6,6 +6,7 @@ import {
   Check,
   ChevronRight,
   Crosshair,
+  Flag,
   Grid3x3,
   LoaderCircle,
   Magnet,
@@ -48,6 +49,7 @@ import {
   moveSectionBoundary,
   moveSectionEdge,
   splitSection,
+  alignSectionsToGrid,
 } from '../wave-sections'
 import type { Job } from '../types'
 import {
@@ -216,6 +218,10 @@ export function BeatGridEditorModal({
   const sectionMenuRef = useRef<HTMLDivElement | null>(null)
   const [activeSectionBoundary, setActiveSectionBoundary] = useState<string | null>(null)
   const [structureDialogOpen, setStructureDialogOpen] = useState(false)
+  const [keepGridForStructure, setKeepGridForStructure] = useState(true)
+  const [tapCount, setTapCount] = useState(0)
+  const tapTimesRef = useRef<number[]>([])
+  const tapResetTimerRef = useRef<number | null>(null)
   const [structureBpmRange, setStructureBpmRange] = useState<BpmRange>(() => loadSavedBpmRange())
   /** Контекстное меню секции: индекс блока и координаты курсора. */
   const [sectionMenu, setSectionMenu] = useState<{ index: number; x: number; y: number } | null>(null)
@@ -300,13 +306,22 @@ export function BeatGridEditorModal({
         }
         initialFirstBeatRef.current = a.firstBeatMs
         const initialDur = durationForZoomLevel(a.durationMs, DEFAULT_ZOOM_LEVEL)
+        const sharedEl = sharedAudioRef?.current ?? null
+        const sharedMs =
+          sharedEl && Number.isFinite(sharedEl.currentTime) && sharedEl.currentTime > 0
+            ? Math.round(sharedEl.currentTime * 1000)
+            : 0
+        const startPlayhead = sharedMs > 0 ? sharedMs : Math.max(0, initialTimeMs || 0)
+        const maxStart = Math.max(0, a.durationMs - initialDur)
+        const initialStart = startPlayhead > 0 ? clamp(startPlayhead - initialDur * 0.35, 0, maxStart) : 0
         setAnalysis(a)
         const waveBins = decodeWaveform(a)
         setBins(waveBins)
         setMedians(computeWaveMedians(waveBins))
-        setViewStart(0)
+        setPlayheadMs(clamp(startPlayhead, 0, a.durationMs))
+        setViewStart(initialStart)
         setViewDuration(initialDur)
-        viewStartRef.current = 0
+        viewStartRef.current = initialStart
         viewDurationRef.current = initialDur
         if (Number.isFinite(a.bpm) && a.bpm > 0) onAnalysisSyncedRef.current?.(currentJob.jobId, a.bpm)
       } catch (e) {
@@ -559,43 +574,88 @@ export function BeatGridEditorModal({
     return clamp(firstBeatMs + k * beatMs, 0, durationMs)
   }, [snapToGrid, firstBeatMs, beatMs, durationMs])
 
+  const updateGrid = useCallback((a: TrackAnalysis, nextBpm: number, nextFirstBeatMs: number): TrackAnalysis => {
+    const sections = alignSectionsToGrid(
+      a.sections ?? [],
+      a.firstBeatMs,
+      nextFirstBeatMs,
+      nextBpm,
+      a.durationMs,
+    )
+    return { ...a, bpm: nextBpm, firstBeatMs: nextFirstBeatMs, sections }
+  }, [])
+
   const setBpmValue = useCallback((value: number) => {
     if (!Number.isFinite(value)) return
     const next = clamp(Math.round(value * 100) / 100, 20, 500)
-    mutate((a) => ({ ...a, bpm: next }))
-  }, [mutate])
+    mutate((a) => updateGrid(a, next, a.firstBeatMs))
+  }, [mutate, updateGrid])
+
+  const handleTapBpm = useCallback(() => {
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
+    const prev = tapTimesRef.current
+    const last = prev[prev.length - 1]
+    const nextTaps = last != null && now - last <= 2500 ? [...prev.slice(-7), now] : [now]
+    tapTimesRef.current = nextTaps
+    setTapCount(nextTaps.length)
+    if (tapResetTimerRef.current != null) {
+      window.clearTimeout(tapResetTimerRef.current)
+    }
+    tapResetTimerRef.current = window.setTimeout(() => {
+      tapTimesRef.current = []
+      setTapCount(0)
+      tapResetTimerRef.current = null
+    }, 2500)
+    if (nextTaps.length >= 2) {
+      const avgMs = (nextTaps[nextTaps.length - 1]! - nextTaps[0]!) / (nextTaps.length - 1)
+      if (avgMs > 0) {
+        const tappedBpm = 60_000 / avgMs
+        if (Number.isFinite(tappedBpm) && tappedBpm >= 20 && tappedBpm <= 500) {
+          setBpmValue(tappedBpm)
+        }
+      }
+    }
+  }, [setBpmValue])
+
+  useEffect(() => {
+    return () => {
+      if (tapResetTimerRef.current != null) {
+        window.clearTimeout(tapResetTimerRef.current)
+      }
+    }
+  }, [])
 
   const commitBpmDraft = useCallback(() => {
     const raw = bpmDraft.trim().replace(',', '.')
     const parsed = raw === '' ? NaN : Number(raw)
     if (Number.isFinite(parsed)) {
       const clamped = clamp(Math.round(parsed * 100) / 100, 20, 500)
-      mutate((a) => ({ ...a, bpm: clamped }))
+      mutate((a) => updateGrid(a, clamped, a.firstBeatMs))
       setBpmDraft(String(Number(clamped.toFixed(2))))
     } else {
       setBpmDraft(String(Number(bpm.toFixed(2))))
     }
-  }, [bpm, bpmDraft, mutate])
+  }, [bpm, bpmDraft, mutate, updateGrid])
 
   const commitFirstBeatDraft = useCallback(() => {
     const raw = firstBeatDraft.trim().replace(',', '.')
     const parsed = raw === '' ? NaN : Number(raw)
     if (Number.isFinite(parsed)) {
       const rounded = Math.round(parsed * 10) / 10
-      mutate((a) => ({ ...a, firstBeatMs: rounded }))
+      mutate((a) => updateGrid(a, a.bpm, rounded))
       setFirstBeatDraft(String(Number(rounded.toFixed(1))))
     } else {
       setFirstBeatDraft(String(Number(firstBeatMs.toFixed(1))))
     }
-  }, [firstBeatDraft, firstBeatMs, mutate])
+  }, [firstBeatDraft, firstBeatMs, mutate, updateGrid])
 
   const nudgeFirstBeat = useCallback((delta: number) => {
-    mutate((a) => ({ ...a, firstBeatMs: a.firstBeatMs + delta }))
-  }, [mutate])
+    mutate((a) => updateGrid(a, a.bpm, a.firstBeatMs + delta))
+  }, [mutate, updateGrid])
 
   const setFirstBeatFromPlayhead = useCallback(() => {
-    mutate((a) => ({ ...a, firstBeatMs: playheadMs }))
-  }, [mutate, playheadMs])
+    mutate((a) => updateGrid(a, a.bpm, playheadMs))
+  }, [mutate, playheadMs, updateGrid])
 
   const setMainCueAtPlayhead = useCallback(() => {
     mutate((a) => ({ ...a, mainCueMs: clamp(playheadMs, 0, a.durationMs) }))
@@ -679,6 +739,9 @@ export function BeatGridEditorModal({
         setMainCueAtPlayhead()
       } else if (e.key === 'w' || e.key === 'W' || e.key === 'ц' || e.key === 'Ц') {
         setHotCueAtPlayhead(selectedSlot)
+      } else if (e.key === 't' || e.key === 'T' || e.key === 'е' || e.key === 'Е') {
+        e.preventDefault()
+        handleTapBpm()
       } else if (e.key === 'ArrowLeft') {
         e.preventDefault()
         seek(playheadMs - (e.shiftKey ? beatMs * 4 : beatMs))
@@ -1457,7 +1520,7 @@ export function BeatGridEditorModal({
     })
   }, [analysis, mutate, tr])
 
-  const runStructureAnalysisWithRange = useCallback((range: BpmRange) => {
+  const runStructureAnalysisWithRange = useCallback((range: BpmRange, keepGrid: boolean) => {
     if (!job || !analysis || reanalyzingDnb) return
     setStructureDialogOpen(false)
     setReanalyzingDnb(true)
@@ -1468,19 +1531,25 @@ export function BeatGridEditorModal({
         const prevMainCue = analysis.mainCueMs
         const nextRaw = await analyzeTrack(
           job.inputPath,
-          null,
+          keepGrid ? analysis.bpm : null,
           true,
-          range.min,
-          range.max,
-          range.profile ?? null,
+          keepGrid ? null : range.min,
+          keepGrid ? null : range.max,
+          keepGrid ? null : (range.profile ?? null),
+          keepGrid ? analysis.bpm : null,
+          keepGrid ? analysis.firstBeatMs : null,
         )
         const merged: TrackAnalysis = {
           ...nextRaw,
+          bpm: keepGrid ? analysis.bpm : nextRaw.bpm,
+          firstBeatMs: keepGrid ? analysis.firstBeatMs : nextRaw.firstBeatMs,
           mainCueMs: prevMainCue,
           hotCues: prevCues?.some(Boolean) ? prevCues : nextRaw.hotCues,
-          manualEdited: false,
+          manualEdited: keepGrid ? analysis.manualEdited : false,
         }
-        initialFirstBeatRef.current = merged.firstBeatMs
+        if (!keepGrid) {
+          initialFirstBeatRef.current = merged.firstBeatMs
+        }
         setAnalysis(merged)
         const waveBins = decodeWaveform(merged)
         setBins(waveBins)
@@ -1499,6 +1568,7 @@ export function BeatGridEditorModal({
 
   const redetectStructure = useCallback(() => {
     if (!job || !analysis || reanalyzingDnb) return
+    setKeepGridForStructure(true)
     setStructureBpmRange(loadSavedBpmRange())
     setStructureDialogOpen(true)
   }, [job, analysis, reanalyzingDnb])
@@ -1523,12 +1593,16 @@ export function BeatGridEditorModal({
 
   return (
     <div
-      className="flex h-full min-h-0 flex-col bg-[#080b11] text-[#e5e7eb]"
+      className="fixed inset-0 z-[110] flex items-center justify-center bg-black/75 p-4 backdrop-blur-md sm:p-6"
       role="dialog"
       aria-modal="true"
       aria-label={tr('Редактор сетки', 'Beat grid editor')}
+      onMouseDown={requestClose}
     >
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      <div
+        className="setmix-pop-in flex max-h-[calc(100vh-40px)] w-[min(1380px,96vw)] flex-col overflow-hidden rounded-2xl border border-white/[0.12] bg-[#080b11] text-[#e5e7eb] shadow-[0_28px_84px_rgba(0,0,0,0.82)]"
+        onMouseDown={(e) => e.stopPropagation()}
+      >
         {/* Заголовок студии */}
         <header className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] bg-[#0d111a] px-4 py-2.5">
           <div className="flex min-w-0 flex-1 items-center gap-3">
@@ -1574,6 +1648,18 @@ export function BeatGridEditorModal({
                 {tr('Есть изменения', 'Unsaved changes')}
               </span>
             ) : null}
+            {analysis ? (
+              <button
+                type="button"
+                disabled={reanalyzingDnb || saving}
+                onClick={redetectStructure}
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/12 bg-white/[0.04] px-2.5 text-xs font-medium text-white/80 transition hover:bg-white/10 hover:text-white disabled:opacity-40"
+                title={tr('Пересчитать структуру трека (Intro / Break / Build / Drop / Outro)', 'Re-detect track structure (Intro / Break / Build / Drop / Outro)')}
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                {tr('Анализ структуры', 'Analyze structure')}
+              </button>
+            ) : null}
             <button
               type="button"
               className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/12 bg-white/[0.04] px-2.5 text-xs font-medium text-white/80 transition hover:bg-white/10 hover:text-white"
@@ -1584,7 +1670,11 @@ export function BeatGridEditorModal({
             </button>
             <Button
               size="sm"
-              className="h-8 bg-gradient-to-r from-sky-500 to-indigo-500 px-3 text-xs font-semibold text-white shadow-[0_0_16px_rgba(56,189,248,0.22)] hover:from-sky-400 hover:to-indigo-400"
+              className={
+                dirty
+                  ? 'h-8 bg-gradient-to-r from-sky-500 to-indigo-500 px-3 text-xs font-semibold text-white shadow-[0_0_16px_rgba(56,189,248,0.28)] hover:from-sky-400 hover:to-indigo-400'
+                  : 'h-8 border border-white/15 bg-white/[0.06] px-3 text-xs font-medium text-white/80 hover:bg-white/12 hover:text-white'
+              }
               onClick={() => void handleSave()}
               disabled={saving || !analysis || busy !== null}
             >
@@ -1649,13 +1739,15 @@ export function BeatGridEditorModal({
                       const fullLabel = tr(st.labelRu, st.labelEn)
                       const shortLabel = tr(st.shortRu, st.shortEn)
                       const label =
-                        pillPx >= 46
-                          ? fullLabel
-                          : pillPx >= 32
-                            ? shortLabel
-                            : pillPx >= 16
-                              ? String(sec.bars)
-                              : ''
+                        pillPx >= 78
+                          ? `${fullLabel} · ${sec.bars}`
+                          : pillPx >= 46
+                            ? fullLabel
+                            : pillPx >= 32
+                              ? shortLabel
+                              : pillPx >= 16
+                                ? String(sec.bars)
+                                : ''
                       return (
                         <button
                           key={`${sec.kind}-${sec.startBar}-${i}`}
@@ -1949,7 +2041,7 @@ export function BeatGridEditorModal({
                       <button
                         type="button"
                         className="inline-flex items-center gap-1 text-[11px] text-white/45 transition hover:text-white/85"
-                        onClick={() => mutate((a) => ({ ...a, firstBeatMs: initialFirstBeatRef.current }))}
+                        onClick={() => mutate((a) => updateGrid(a, a.bpm, initialFirstBeatRef.current))}
                       >
                         <RotateCcw className="h-3 w-3" />
                         {tr('Сбросить 1-й бит', 'Reset 1st beat')}
@@ -1985,7 +2077,7 @@ export function BeatGridEditorModal({
                         }}
                       />
                     </label>
-                    <div className="flex items-center overflow-hidden rounded-lg border border-white/[0.08] bg-black/30">
+                    <div className="flex items-center overflow-hidden rounded-lg border border-white/[0.12] bg-white/[0.03]">
                       <button
                         type="button"
                         onClick={() => setBpmValue(bpm - 0.01)}
@@ -1996,25 +2088,42 @@ export function BeatGridEditorModal({
                       <button
                         type="button"
                         onClick={() => setBpmValue(bpm + 0.01)}
-                        className="h-8 border-l border-white/[0.06] px-2.5 font-mono text-xs text-white/80 transition hover:bg-white/10"
+                        className="h-8 border-l border-white/[0.08] px-2.5 font-mono text-xs text-white/80 transition hover:bg-white/10"
                       >
                         +0.01
                       </button>
                       <button
                         type="button"
                         onClick={() => setBpmValue(bpm / 2)}
-                        className="h-8 border-l border-white/[0.06] px-2.5 font-mono text-xs text-sky-300 transition hover:bg-white/10"
+                        className="h-8 border-l border-white/[0.08] px-2.5 font-mono text-xs text-sky-300 transition hover:bg-white/10"
                       >
                         ÷2
                       </button>
                       <button
                         type="button"
                         onClick={() => setBpmValue(bpm * 2)}
-                        className="h-8 border-l border-white/[0.06] px-2.5 font-mono text-xs text-sky-300 transition hover:bg-white/10"
+                        className="h-8 border-l border-white/[0.08] px-2.5 font-mono text-xs text-sky-300 transition hover:bg-white/10"
                       >
                         ×2
                       </button>
                     </div>
+                    <button
+                      type="button"
+                      onClick={handleTapBpm}
+                      title={tr('Нажимайте в такт музыке (или клавиша T), чтобы задать BPM', 'Tap along with the beat (or press T) to set BPM')}
+                      className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-medium transition active:scale-95 ${
+                        tapCount > 0
+                          ? 'border-sky-400/60 bg-sky-500/20 text-sky-100 shadow-[0_0_12px_rgba(56,189,248,0.28)]'
+                          : 'border-sky-400/30 bg-sky-500/12 text-sky-200 hover:bg-sky-500/20'
+                      }`}
+                    >
+                      <span>{tr('Настучать', 'Tap')}</span>
+                      {tapCount > 0 ? (
+                        <span className="rounded bg-sky-400/25 px-1 font-mono text-[10px] tabular-nums">
+                          {tapCount}
+                        </span>
+                      ) : null}
+                    </button>
                   </div>
 
                   {/* 1-й бит */}
@@ -2045,7 +2154,7 @@ export function BeatGridEditorModal({
                         }}
                       />
                     </label>
-                    <div className="flex items-center overflow-hidden rounded-lg border border-white/[0.08] bg-black/30">
+                    <div className="flex items-center overflow-hidden rounded-lg border border-white/[0.12] bg-white/[0.03]">
                       <button
                         type="button"
                         onClick={() => nudgeFirstBeat(-10)}
@@ -2056,21 +2165,21 @@ export function BeatGridEditorModal({
                       <button
                         type="button"
                         onClick={() => nudgeFirstBeat(10)}
-                        className="h-8 border-l border-white/[0.06] px-2 font-mono text-[11px] text-white/80 transition hover:bg-white/10"
+                        className="h-8 border-l border-white/[0.08] px-2 font-mono text-[11px] text-white/80 transition hover:bg-white/10"
                       >
                         {tr('+10 мс', '+10 ms')}
                       </button>
                       <button
                         type="button"
                         onClick={() => nudgeFirstBeat(-beatMs)}
-                        className="h-8 border-l border-white/[0.06] px-2 font-mono text-[11px] text-white/80 transition hover:bg-white/10"
+                        className="h-8 border-l border-white/[0.08] px-2 font-mono text-[11px] text-white/80 transition hover:bg-white/10"
                       >
                         {tr('−1 бит', '−1 beat')}
                       </button>
                       <button
                         type="button"
                         onClick={() => nudgeFirstBeat(beatMs)}
-                        className="h-8 border-l border-white/[0.06] px-2 font-mono text-[11px] text-white/80 transition hover:bg-white/10"
+                        className="h-8 border-l border-white/[0.08] px-2 font-mono text-[11px] text-white/80 transition hover:bg-white/10"
                       >
                         {tr('+1 бит', '+1 beat')}
                       </button>
@@ -2093,8 +2202,9 @@ export function BeatGridEditorModal({
                     <span className="rounded-md border border-white/[0.07] bg-black/35 px-2 py-1 font-mono text-[11px] text-white/60 tabular-nums">
                       {tr('Смещение:', 'Offset:')}{' '}
                       <span className={Math.abs(firstBeatDelta) > 0.1 ? 'text-amber-300' : 'text-white/90'}>
-                        {firstBeatDelta >= 0 ? '+' : ''}
-                        {firstBeatDelta.toFixed(1)} {tr('мс', 'ms')}
+                        {Math.abs(firstBeatDelta) >= 0.5 && beatMs > 0
+                          ? `${firstBeatDelta >= 0 ? '+' : ''}${(firstBeatDelta / beatMs).toFixed(2)} ${tr('бит', 'beat')} (${firstBeatDelta >= 0 ? '+' : ''}${firstBeatDelta.toFixed(1)} ${tr('мс', 'ms')})`
+                          : `${firstBeatDelta >= 0 ? '+' : ''}${firstBeatDelta.toFixed(1)} ${tr('мс', 'ms')}`}
                       </span>
                     </span>
                   </div>
@@ -2111,27 +2221,15 @@ export function BeatGridEditorModal({
                     </div>
                     <div className="flex items-center gap-1.5">
                       {(analysis.sections ?? []).length > 0 ? (
-                        <>
-                          <button
-                            type="button"
-                            disabled={reanalyzingDnb || saving}
-                            onClick={redetectStructure}
-                            className="inline-flex h-7 items-center gap-1 rounded-md border border-white/10 bg-white/[0.04] px-2 text-[11px] font-medium text-white/70 transition hover:bg-white/10 hover:text-white disabled:opacity-40"
-                            title={tr('Пересчитать структуру трека (Intro / Break / Build / Drop / Outro)', 'Re-detect track structure (Intro / Break / Build / Drop / Outro)')}
-                          >
-                            <RotateCcw className="h-3 w-3" />
-                            {tr('Структура', 'Phrases')}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={applyAutoCues}
-                            className="inline-flex h-7 items-center gap-1 rounded-md border border-indigo-400/35 bg-indigo-500/15 px-2 text-[11px] font-medium text-indigo-200 transition hover:bg-indigo-500/25"
-                            title={tr('Расставить Hot Cue по найденным секциям трека', 'Place Hot Cues from detected track sections')}
-                          >
-                            <Sparkles className="h-3 w-3" />
-                            {tr('Авто-Cue', 'Auto-Cue')}
-                          </button>
-                        </>
+                        <button
+                          type="button"
+                          onClick={applyAutoCues}
+                          className="inline-flex h-7 items-center gap-1 rounded-md border border-indigo-400/35 bg-indigo-500/15 px-2 text-[11px] font-medium text-indigo-200 transition hover:bg-indigo-500/25"
+                          title={tr('Расставить Hot Cue по найденным секциям трека', 'Place Hot Cues from detected track sections')}
+                        >
+                          <Sparkles className="h-3 w-3" />
+                          {tr('Авто-Cue', 'Auto-Cue')}
+                        </button>
                       ) : null}
                       <button
                         type="button"
@@ -2182,7 +2280,7 @@ export function BeatGridEditorModal({
                               ? `0 0 12px ${color}30, inset 0 2px 0 ${color}`
                               : cue
                                 ? `inset 0 2px 0 ${color}cc`
-                                : undefined,
+                                : `inset 2px 0 0 ${color}55`,
                           }}
                         >
                           <div className="flex w-full items-center justify-between">
@@ -2218,7 +2316,7 @@ export function BeatGridEditorModal({
                       onClick={setMainCueAtPlayhead}
                       className="inline-flex h-7 items-center gap-1.5 rounded-md border border-white/20 bg-white/[0.06] px-2.5 text-[11px] font-medium text-white transition hover:bg-white/12"
                     >
-                      <span className="inline-block h-2 w-2 rounded-sm bg-white" />
+                      <Flag className="h-3 w-3 text-orange-400" />
                       {tr('Main cue в playhead', 'Main cue at playhead')}
                     </button>
                     {analysis.mainCueMs != null ? (
@@ -2241,33 +2339,6 @@ export function BeatGridEditorModal({
                 </section>
               </div>
 
-              {/* Подсказки по горячим клавишам */}
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-1 text-[11px] text-white/40">
-                <span className="inline-flex items-center gap-1">
-                  <kbd className="rounded border border-white/15 bg-white/[0.05] px-1.5 py-0.5 font-mono text-[10px] text-white/70">Space</kbd>
-                  play/pause
-                </span>
-                <span className="inline-flex items-center gap-1">
-                  <kbd className="rounded border border-white/15 bg-white/[0.05] px-1.5 py-0.5 font-mono text-[10px] text-white/70">←/→</kbd>
-                  {tr('±1 бит', '±1 beat')}
-                </span>
-                <span className="inline-flex items-center gap-1">
-                  <kbd className="rounded border border-white/15 bg-white/[0.05] px-1.5 py-0.5 font-mono text-[10px] text-white/70">Q</kbd>
-                  main cue
-                </span>
-                <span className="inline-flex items-center gap-1">
-                  <kbd className="rounded border border-white/15 bg-white/[0.05] px-1.5 py-0.5 font-mono text-[10px] text-white/70">W</kbd>
-                  {tr('выбранный cue', 'selected cue')}
-                </span>
-                <span className="inline-flex items-center gap-1">
-                  <kbd className="rounded border border-white/15 bg-white/[0.05] px-1.5 py-0.5 font-mono text-[10px] text-white/70">1–8</kbd>
-                  {tr('слот cue', 'cue slot')}
-                </span>
-                <span className="inline-flex items-center gap-1">
-                  <kbd className="rounded border border-white/15 bg-white/[0.05] px-1.5 py-0.5 font-mono text-[10px] text-white/70">{tr('Колесо', 'Wheel')}</kbd>
-                  {tr('зум вокруг курсора', 'zoom around cursor')}
-                </span>
-              </div>
             </div>
           ) : !busy && !error ? (
             <div className="flex h-[240px] items-center justify-center rounded-xl border border-white/[0.08] bg-[#06080c] text-sm text-white/50">
@@ -2275,6 +2346,43 @@ export function BeatGridEditorModal({
             </div>
           ) : null}
         </div>
+
+        {/* Полноширинная строка подсказок внизу модалки */}
+        <footer className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-t border-white/[0.07] bg-[#0b0f17] px-4 py-2 text-[11px] text-white/45">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <span className="inline-flex items-center gap-1">
+              <kbd className="rounded border border-white/15 bg-white/[0.05] px-1.5 py-0.5 font-mono text-[10px] text-white/70">Space</kbd>
+              play/pause
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <kbd className="rounded border border-white/15 bg-white/[0.05] px-1.5 py-0.5 font-mono text-[10px] text-white/70">←/→</kbd>
+              {tr('±1 бит', '±1 beat')}
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <kbd className="rounded border border-white/15 bg-white/[0.05] px-1.5 py-0.5 font-mono text-[10px] text-white/70">T</kbd>
+              {tr('настучать BPM', 'tap BPM')}
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <kbd className="rounded border border-white/15 bg-white/[0.05] px-1.5 py-0.5 font-mono text-[10px] text-white/70">Q</kbd>
+              main cue
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <kbd className="rounded border border-white/15 bg-white/[0.05] px-1.5 py-0.5 font-mono text-[10px] text-white/70">W</kbd>
+              {tr('выбранный cue', 'selected cue')}
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <kbd className="rounded border border-white/15 bg-white/[0.05] px-1.5 py-0.5 font-mono text-[10px] text-white/70">1–8</kbd>
+              {tr('слот cue', 'cue slot')}
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <kbd className="rounded border border-white/15 bg-white/[0.05] px-1.5 py-0.5 font-mono text-[10px] text-white/70">{tr('Колесо', 'Wheel')}</kbd>
+              {tr('зум вокруг курсора', 'zoom around cursor')}
+            </span>
+          </div>
+          <span className="hidden text-[11px] text-white/35 sm:inline">
+            {tr('ПКМ по секции — тип / удалить', 'Right-click section — kind / delete')}
+          </span>
+        </footer>
       </div>
       {sectionMenu && menuSection ? (
         <div
@@ -2414,13 +2522,38 @@ export function BeatGridEditorModal({
               {tr('Анализ структуры и темпа', 'Structure & tempo analysis')}
             </div>
             <div className="mt-1.5 text-xs text-white/60">
-              {tr(
-                'Выберите пресет диапазона BPM для пересчёта сетки и структуры трека.',
-                'Choose a BPM range preset to re-detect the beat grid and track structure.',
-              )}
+              {keepGridForStructure
+                ? tr(
+                    'Структура будет пересчитана строго под вашу текущую сетку без сброса BPM и первого бита.',
+                    'Structure will be re-detected aligned to your current grid without resetting BPM or first beat.',
+                  )
+                : tr(
+                    'Выберите пресет диапазона BPM для пересчёта сетки и структуры трека.',
+                    'Choose a BPM range preset to re-detect the beat grid and track structure.',
+                  )}
             </div>
 
-            {analysis?.manualEdited ? (
+            <label className="mt-3 flex cursor-pointer items-start gap-2.5 rounded-xl border border-sky-400/25 bg-sky-500/[0.08] px-3 py-2.5 text-xs text-sky-100">
+              <input
+                type="checkbox"
+                checked={keepGridForStructure}
+                onChange={(e) => setKeepGridForStructure(e.target.checked)}
+                className="app-checkbox mt-0.5 shrink-0 cursor-pointer"
+              />
+              <span>
+                <span className="block font-semibold">
+                  {tr('Сохранить текущую сетку (BPM и первый бит)', 'Keep current beat grid (BPM & first beat)')}
+                </span>
+                <span className="mt-0.5 block text-[11px] text-white/60">
+                  {tr(
+                    'Определить структуру заново под вашу текущую сетку, не сбрасывая ручные правки.',
+                    'Re-detect track structure aligned to your current grid without losing manual edits.',
+                  )}
+                </span>
+              </span>
+            </label>
+
+            {analysis?.manualEdited && !keepGridForStructure ? (
               <div className="mt-3 rounded-xl border border-amber-400/25 bg-amber-500/10 px-3 py-2 text-xs text-amber-100">
                 {tr(
                   'У этого трека есть вручную расставленные данные (сетка, секции или cue). Повторный анализ перезапишет сетку и секции.',
@@ -2429,13 +2562,15 @@ export function BeatGridEditorModal({
               </div>
             ) : null}
 
-            <BpmRangeSelector
-              value={structureBpmRange}
-              onChange={(next) => {
-                setStructureBpmRange(next)
-                saveBpmRange(next)
-              }}
-            />
+            {!keepGridForStructure ? (
+              <BpmRangeSelector
+                value={structureBpmRange}
+                onChange={(next) => {
+                  setStructureBpmRange(next)
+                  saveBpmRange(next)
+                }}
+              />
+            ) : null}
 
             <div className="mt-4 flex gap-2">
               <Button
@@ -2447,7 +2582,7 @@ export function BeatGridEditorModal({
               </Button>
               <Button
                 className="flex-1 bg-[rgb(var(--accent))] text-white hover:brightness-110"
-                onClick={() => runStructureAnalysisWithRange(structureBpmRange)}
+                onClick={() => runStructureAnalysisWithRange(structureBpmRange, keepGridForStructure)}
               >
                 {tr('Анализировать', 'Analyze')}
               </Button>

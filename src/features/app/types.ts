@@ -21,6 +21,8 @@ export interface Job {
   progressPercent: number
   outputPath?: string
   errorMessage?: string
+  /** true, если файл удалён или перемещён с исходного пути */
+  missing?: boolean
 }
 
 export interface TaskContextMenuState {

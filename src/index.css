@@ -561,6 +561,20 @@ html[data-theme='light'] .hover\:text-sky-300:hover {
   color: #0369a1;
 }
 
+html[data-theme='light'] .bg-\[\#0d1424\]\/95 {
+  background-color: rgba(255, 255, 255, 0.97);
+}
+
+html[data-theme='light'] .text-sky-100\/85,
+html[data-theme='light'] .text-sky-200\/95 {
+  color: #0369a1;
+}
+
+html[data-theme='light'] .text-amber-100\/85,
+html[data-theme='light'] .text-amber-200\/95 {
+  color: #b45309;
+}
+
 html[data-theme='light'] .text-indigo-200,
 html[data-theme='light'] .text-indigo-300,
 html[data-theme='light'] .text-indigo-300\/80,
