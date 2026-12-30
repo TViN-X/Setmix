@@ -66,6 +66,8 @@ ${StrLoc}
 Var PassiveMode
 Var UpdateMode
 Var NoShortcutMode
+Var ContextMenuMode
+Var ContextMenuCheckbox
 Var WixMode
 Var OldMainBinaryName
 
@@ -370,6 +372,9 @@ FunctionEnd
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
 !insertmacro MUI_PAGE_DIRECTORY
 
+; 5b. Additional integration options page (context menu checkbox)
+Page custom PageIntegrationOptions PageLeaveIntegrationOptions
+
 ; 6. Start menu shortcut page
 Var AppStartMenuFolder
 !if "${STARTMENUFOLDER}" != ""
@@ -456,7 +461,68 @@ FunctionEnd
   !include "{{this}}"
 {{/each}}
 
+LangString integrationTitle ${LANG_ENGLISH} "Additional options"
+LangString integrationSubtitle ${LANG_ENGLISH} "Choose Windows Explorer integration options."
+LangString contextMenuOption ${LANG_ENGLISH} "Add Setmix to Windows context menu (Open / Convert audio files)"
+LangString integrationTitle ${LANG_RUSSIAN} "Дополнительные параметры"
+LangString integrationSubtitle ${LANG_RUSSIAN} "Выберите параметры интеграции с проводником Windows."
+LangString contextMenuOption ${LANG_RUSSIAN} "Добавить Setmix в контекстное меню Windows (Открыть / Конвертировать)"
+
+Function PageIntegrationOptions
+  ${If} $PassiveMode = 1
+  ${OrIf} ${Silent}
+  ${OrIf} $UpdateMode = 1
+    Abort
+  ${EndIf}
+
+  !insertmacro MUI_HEADER_TEXT "$(integrationTitle)" "$(integrationSubtitle)"
+  nsDialogs::Create 1018
+  Pop $0
+  ${If} $0 == error
+    Abort
+  ${EndIf}
+  ${IfThen} $(^RTL) = 1 ${|} nsDialogs::SetRTL $(^RTL) ${|}
+
+  ${NSD_CreateCheckbox} 0 12u 100% 16u "$(contextMenuOption)"
+  Pop $ContextMenuCheckbox
+  ${If} $ContextMenuMode = 1
+    ${NSD_SetState} $ContextMenuCheckbox ${BST_CHECKED}
+  ${Else}
+    ${NSD_SetState} $ContextMenuCheckbox ${BST_UNCHECKED}
+  ${EndIf}
+
+  nsDialogs::Show
+FunctionEnd
+
+Function PageLeaveIntegrationOptions
+  ${NSD_GetState} $ContextMenuCheckbox $0
+  ${If} $0 == ${BST_CHECKED}
+    StrCpy $ContextMenuMode 1
+  ${Else}
+    StrCpy $ContextMenuMode 0
+  ${EndIf}
+FunctionEnd
+
+!macro REGISTER_CONTEXT_MENU_EXT EXT
+  WriteRegStr HKCU "Software\Classes\SystemFileAssociations\${EXT}\shell\SetmixOpen" "" "Открыть в Setmix"
+  WriteRegStr HKCU "Software\Classes\SystemFileAssociations\${EXT}\shell\SetmixOpen" "Icon" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\",0"
+  WriteRegStr HKCU "Software\Classes\SystemFileAssociations\${EXT}\shell\SetmixOpen" "MultiSelectModel" "Player"
+  WriteRegStr HKCU "Software\Classes\SystemFileAssociations\${EXT}\shell\SetmixOpen\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" --open $\"%1$\""
+
+  WriteRegStr HKCU "Software\Classes\SystemFileAssociations\${EXT}\shell\SetmixConvert" "" "Конвертировать в Setmix"
+  WriteRegStr HKCU "Software\Classes\SystemFileAssociations\${EXT}\shell\SetmixConvert" "Icon" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\",0"
+  WriteRegStr HKCU "Software\Classes\SystemFileAssociations\${EXT}\shell\SetmixConvert" "MultiSelectModel" "Player"
+  WriteRegStr HKCU "Software\Classes\SystemFileAssociations\${EXT}\shell\SetmixConvert\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" --convert $\"%1$\""
+!macroend
+
+!macro UNREGISTER_CONTEXT_MENU_EXT EXT
+  DeleteRegKey HKCU "Software\Classes\SystemFileAssociations\${EXT}\shell\SetmixOpen"
+  DeleteRegKey HKCU "Software\Classes\SystemFileAssociations\${EXT}\shell\SetmixConvert"
+!macroend
+
 Function .onInit
+  StrCpy $ContextMenuMode 1
+
   ${GetOptions} $CMDLINE "/P" $PassiveMode
   ${IfNot} ${Errors}
     StrCpy $PassiveMode 1
@@ -470,6 +536,17 @@ Function .onInit
   ${GetOptions} $CMDLINE "/UPDATE" $UpdateMode
   ${IfNot} ${Errors}
     StrCpy $UpdateMode 1
+    StrCpy $ContextMenuMode 1
+  ${EndIf}
+
+  ${GetOptions} $CMDLINE "/CONTEXTMENU" $0
+  ${IfNot} ${Errors}
+    StrCpy $ContextMenuMode 1
+  ${EndIf}
+
+  ${GetOptions} $CMDLINE "/NOCONTEXTMENU" $0
+  ${IfNot} ${Errors}
+    StrCpy $ContextMenuMode 0
   ${EndIf}
 
   !if "${DISPLAYLANGUAGESELECTOR}" == "true"
@@ -712,6 +789,22 @@ Section Install
     Call CreateOrUpdateDesktopShortcut
   ${EndIf}
 
+  ; Register Windows Explorer context menu entries when enabled (default on,
+  ; and always enabled during automatic /UPDATE).
+  ${If} $ContextMenuMode = 1
+  ${OrIf} $UpdateMode = 1
+    !insertmacro REGISTER_CONTEXT_MENU_EXT ".mp3"
+    !insertmacro REGISTER_CONTEXT_MENU_EXT ".flac"
+    !insertmacro REGISTER_CONTEXT_MENU_EXT ".wav"
+    !insertmacro REGISTER_CONTEXT_MENU_EXT ".m4a"
+    !insertmacro REGISTER_CONTEXT_MENU_EXT ".aac"
+    !insertmacro REGISTER_CONTEXT_MENU_EXT ".ogg"
+    !insertmacro REGISTER_CONTEXT_MENU_EXT ".opus"
+    !insertmacro REGISTER_CONTEXT_MENU_EXT ".aiff"
+    !insertmacro REGISTER_CONTEXT_MENU_EXT ".aif"
+    !insertmacro REGISTER_CONTEXT_MENU_EXT ".wma"
+  ${EndIf}
+
   !ifmacrodef NSIS_HOOK_POSTINSTALL
     !insertmacro NSIS_HOOK_POSTINSTALL
   !endif
@@ -845,6 +938,16 @@ Section Uninstall
   ; We do this when not updating (to preserve the registry value on updates)
   ${If} $UpdateMode <> 1
     DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${PRODUCTNAME}"
+    !insertmacro UNREGISTER_CONTEXT_MENU_EXT ".mp3"
+    !insertmacro UNREGISTER_CONTEXT_MENU_EXT ".flac"
+    !insertmacro UNREGISTER_CONTEXT_MENU_EXT ".wav"
+    !insertmacro UNREGISTER_CONTEXT_MENU_EXT ".m4a"
+    !insertmacro UNREGISTER_CONTEXT_MENU_EXT ".aac"
+    !insertmacro UNREGISTER_CONTEXT_MENU_EXT ".ogg"
+    !insertmacro UNREGISTER_CONTEXT_MENU_EXT ".opus"
+    !insertmacro UNREGISTER_CONTEXT_MENU_EXT ".aiff"
+    !insertmacro UNREGISTER_CONTEXT_MENU_EXT ".aif"
+    !insertmacro UNREGISTER_CONTEXT_MENU_EXT ".wma"
   ${EndIf}
 
   ; Delete app data if the checkbox is selected

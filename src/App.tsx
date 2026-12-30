@@ -51,9 +51,17 @@ import { useWindowControls } from './features/app/hooks/useWindowControls'
 import { useConversionQueue } from './features/app/hooks/useConversionQueue'
 import { useTagEditor } from './features/app/hooks/useTagEditor'
 import { isJobAnalyzed, isTrackFullyAnalyzed, useAudioAnalysis } from './features/app/hooks/useAudioAnalysis'
+import { getTrackAnalysis } from './lib/tauri-track-analysis'
 import { useTrackCovers } from './features/app/hooks/useTrackCovers'
 import { useTrackWaves } from './features/app/hooks/useTrackWaves'
 import { PlaylistLibraryModal } from './features/playlists/PlaylistLibraryModal'
+import {
+  OnboardingTour,
+  readOnboardingState,
+  writeOnboardingState,
+  type OnboardingPhase,
+  type OnboardingState,
+} from './features/onboarding/OnboardingTour'
 import { PlaylistNameDialog } from './features/playlists/PlaylistNameDialog'
 import { usePlaylists } from './features/playlists/usePlaylists'
 import {
@@ -176,12 +184,81 @@ function App() {
   const [trackDragOverPlaylistId, setTrackDragOverPlaylistId] = useState<string | null>(null)
   const [newTracksAnalyzePrompt, setNewTracksAnalyzePrompt] = useState<{ jobIds: string[]; count: number } | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [onboardingState, setOnboardingState] = useState<OnboardingState>(() => readOnboardingState())
+  const [onboardingPhase, setOnboardingPhase] = useState<OnboardingPhase | null>(null)
+  const completeOnboardingPhase = useCallback((phase: OnboardingPhase) => {
+    setOnboardingState((prev) => {
+      const next: OnboardingState =
+        phase === 'welcome' ? { ...prev, phase1Done: true } : { ...prev, phase2Done: true }
+      writeOnboardingState(next)
+      return next
+    })
+    setOnboardingPhase(null)
+  }, [])
   const [analyzeScope, setAnalyzeScope] = useState<
     | { kind: 'all' }
     | { kind: 'playlist'; playlist: Playlist }
     | { kind: 'folder'; folder: PlaylistFolder }
     | null
   >(null)
+  const [analyzeScopeManual, setAnalyzeScopeManual] = useState<{ checked: boolean; manualCount: number; loading: boolean }>({
+    checked: false,
+    manualCount: 0,
+    loading: false,
+  })
+  const analyzeScopeRef = useRef(analyzeScope)
+  analyzeScopeRef.current = analyzeScope
+  const analyzeScopeTokenRef = useRef(0)
+
+  // Подсчёт треков с ручной разметкой в выбранной области анализа (папка/плейлист/вся библиотека).
+  useEffect(() => {
+    const scope = analyzeScope
+    const token = ++analyzeScopeTokenRef.current
+    setAnalyzeScopeManual({ checked: false, manualCount: 0, loading: scope != null })
+    if (!scope) return
+    let cancelled = false
+    void (async () => {
+      const paths = new Set<string>()
+      const addPath = (p: string | null | undefined) => {
+        if (p) paths.add(p.replace(/\\/g, '/').toLowerCase())
+      }
+      if (scope.kind === 'playlist') {
+        for (const t of scope.playlist.tracks) addPath(t.inputPath)
+      } else if (scope.kind === 'folder') {
+        const ids = new Set<string>([scope.folder.id])
+        let added = true
+        while (added) {
+          added = false
+          for (const f of folders) {
+            if (f.parentId && ids.has(f.parentId) && !ids.has(f.id)) {
+              ids.add(f.id)
+              added = true
+            }
+          }
+        }
+        for (const f of folders) {
+          if (ids.has(f.id)) for (const t of f.tracks ?? []) addPath(t.inputPath)
+        }
+      } else {
+        for (const pl of playlists) for (const t of pl.tracks) addPath(t.inputPath)
+        for (const f of folders) for (const t of f.tracks ?? []) addPath(t.inputPath)
+        for (const j of jobs) addPath(j.inputPath)
+      }
+      const list = Array.from(paths)
+      let manual = 0
+      for (let i = 0; i < list.length; i += 16) {
+        const chunk = list.slice(i, i + 16)
+        const res = await Promise.all(chunk.map((p) => getTrackAnalysis(p).catch(() => null)))
+        manual += res.filter((a) => a?.manualEdited).length
+        if (cancelled || token !== analyzeScopeTokenRef.current) return
+      }
+      if (cancelled || token !== analyzeScopeTokenRef.current) return
+      setAnalyzeScopeManual({ checked: false, manualCount: manual, loading: false })
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [analyzeScope, playlists, folders, jobs])
   const [bulkGenreJobs, setBulkGenreJobs] = useState<Job[] | null>(null)
   const [bulkGenreValue, setBulkGenreValue] = useState('')
   const [bulkGenreSaving, setBulkGenreSaving] = useState(false)
@@ -383,6 +460,38 @@ function App() {
       setActivePlaylistBaseline(null)
     }
   }, [activePlaylistId, activePlaylist, playlistsLoading, playlistsError])
+
+  // Этап 1 обучения: показываем тур при первом открытии приложения.
+  useEffect(() => {
+    if (onboardingState.phase1Done || onboardingPhase !== null) return
+    if (beatGridJobId != null || settingsOpen || updateModalOpen) return
+    const timer = window.setTimeout(() => {
+      setOnboardingPhase('welcome')
+    }, 650)
+    return () => window.clearTimeout(timer)
+  }, [onboardingState.phase1Done, onboardingPhase, beatGridJobId, settingsOpen, updateModalOpen])
+
+  // Этап 2 обучения: когда пользователь впервые открыл плейлист или папку с треками.
+  useEffect(() => {
+    if (!onboardingState.phase1Done || onboardingState.phase2Done || onboardingPhase !== null) return
+    if (beatGridJobId != null || settingsOpen || updateModalOpen) return
+    const hasOpenContainer = activePlaylist != null || selectedFolderId != null
+    if (!hasOpenContainer || jobs.length === 0) return
+    const timer = window.setTimeout(() => {
+      setOnboardingPhase('workspace')
+    }, 350)
+    return () => window.clearTimeout(timer)
+  }, [
+    onboardingState.phase1Done,
+    onboardingState.phase2Done,
+    onboardingPhase,
+    activePlaylist,
+    selectedFolderId,
+    jobs.length,
+    beatGridJobId,
+    settingsOpen,
+    updateModalOpen,
+  ])
 
   useEffect(() => {
     // Ждём 2 кадра, чтобы UI успел отрисоваться перед показом main окна.
@@ -1520,6 +1629,7 @@ function App() {
         <div className="absolute right-2 top-2 z-30 flex items-center gap-1">
           <button
             type="button"
+            data-tour="updates"
             onMouseDown={(e) => e.stopPropagation()}
             onClick={() => {
               setUpdateModalOpen(true)
@@ -1550,6 +1660,7 @@ function App() {
 
           <button
             type="button"
+            data-tour="settings"
             onMouseDown={(e) => e.stopPropagation()}
             onClick={() => setSettingsOpen(true)}
             className="mr-1.5 grid h-7 w-7 place-items-center rounded-lg border border-white/10 bg-white/[0.04] text-white/65 transition hover:bg-white/10 hover:text-white"
@@ -1626,6 +1737,7 @@ function App() {
         <>
         <section className="mt-3 flex min-h-0 flex-1 gap-3 overflow-hidden">
           <LibrarySidebar
+            forceExpand={onboardingPhase === 'welcome'}
             playlists={playlists}
             folders={folders}
             activePlaylistId={activePlaylist?.id ?? null}
@@ -1863,7 +1975,7 @@ function App() {
           }}
         >
           <div
-            className="w-[min(540px,92vw)] rounded-2xl border border-white/[0.12] bg-[#0d111a]/[0.97] p-5 shadow-[0_24px_64px_rgba(0,0,0,0.75)] backdrop-blur-xl"
+            className="w-[min(640px,94vw)] rounded-2xl border border-white/[0.12] bg-[#0d111a]/[0.97] p-5 shadow-[0_24px_64px_rgba(0,0,0,0.75)] backdrop-blur-xl"
             onMouseDown={(e) => e.stopPropagation()}
           >
             <div className="text-base font-semibold">
@@ -1911,16 +2023,24 @@ function App() {
                     `Затирать вручную расставленные данные (найдено треков с ручной разметкой: ${analysisConfirm.manualCount})`,
                     `Overwrite manually edited data (tracks with manual markup: ${analysisConfirm.manualCount})`,
                   )}
+                  {!overwriteManualAnalysis ? (
+                    <span className="mt-1 block text-amber-200/70">
+                      {tr(
+                        'Без галочки треки с ручной разметкой будут пропущены.',
+                        'Without the checkbox, manually edited tracks will be skipped.',
+                      )}
+                    </span>
+                  ) : null}
                 </span>
               </label>
             ) : null}
 
             <BpmRangeSelector value={bpmRange} onChange={setBpmRange} />
 
-            <div className="mt-4 flex gap-2">
+            <div className="mt-4 flex flex-nowrap items-center justify-end gap-2">
               <Button
                 variant="secondary"
-                className="flex-1"
+                className="shrink-0 whitespace-nowrap"
                 onClick={() => {
                   setAnalysisConfirm(null)
                   setOverwriteManualAnalysis(false)
@@ -1930,7 +2050,7 @@ function App() {
               </Button>
               {analysisConfirm.analyzedCount === 0 ? (
                 <Button
-                  className="flex-1 bg-[rgb(var(--accent))] text-white hover:brightness-110"
+                  className="shrink-0 whitespace-nowrap bg-[rgb(var(--accent))] text-white hover:brightness-110"
                   onClick={() => {
                     const jobIds = analysisConfirm.jobIds
                     const overwrite = overwriteManualAnalysis
@@ -1945,7 +2065,7 @@ function App() {
                 <>
                   <Button
                     variant="secondary"
-                    className="flex-1"
+                    className="shrink-0 whitespace-nowrap"
                     onClick={() => {
                       const jobIds = analysisConfirm.jobIds
                       const overwrite = overwriteManualAnalysis
@@ -1957,7 +2077,7 @@ function App() {
                     {tr('Только не проанализированные', 'Missing only')}
                   </Button>
                   <Button
-                    className="flex-1 bg-[rgb(var(--accent))] text-white hover:brightness-110"
+                    className="shrink-0 whitespace-nowrap bg-[rgb(var(--accent))] text-white hover:brightness-110"
                     onClick={() => {
                       const jobIds = analysisConfirm.jobIds
                       const overwrite = overwriteManualAnalysis
@@ -1971,7 +2091,7 @@ function App() {
                 </>
               ) : (
                 <Button
-                  className="flex-1 bg-[rgb(var(--accent))] text-white hover:brightness-110"
+                  className="shrink-0 whitespace-nowrap bg-[rgb(var(--accent))] text-white hover:brightness-110"
                   onClick={() => {
                     const jobIds = analysisConfirm.jobIds
                     const overwrite = overwriteManualAnalysis
@@ -2495,7 +2615,7 @@ function App() {
                   ? tr('в папке', 'in folder')
                   : tr('в библиотеке', 'in library')
 
-            const runLib = (items: Array<{ inputPath: string; inputName: string }>) => {
+            const runLib = (items: Array<{ inputPath: string; inputName: string }>, overwriteManual = false) => {
               setAnalyzeScope(null)
               if (items.length === 0) return
               const updates = new Map<string, { bpm: string | null; key: string | null }>()
@@ -2512,7 +2632,7 @@ function App() {
                   )
                   const matchingJob = jobs.find((j) => normKey(j.inputPath) === key)
                   if (matchingJob) bumpAnalysisRevision(matchingJob.jobId)
-                })
+                }, overwriteManual)
                 if (updates.size === 0) return
                 for (const pl of playlists) {
                   let changed = false
@@ -2554,6 +2674,9 @@ function App() {
               })()
             }
 
+            const manualCount = analyzeScopeManual.manualCount
+            const manualBlocked = analyzeScopeManual.loading
+
             return (
               <div
                 className="fixed inset-0 z-[265] grid place-items-center bg-black/75 backdrop-blur-md"
@@ -2562,7 +2685,7 @@ function App() {
                 onMouseDown={() => setAnalyzeScope(null)}
               >
                 <div
-                  className="w-[min(460px,92vw)] rounded-2xl border border-white/[0.12] bg-[#0d111a]/[0.97] p-5 shadow-[0_24px_64px_rgba(0,0,0,0.75)] backdrop-blur-xl"
+                  className="w-[min(640px,94vw)] rounded-2xl border border-white/[0.12] bg-[#0d111a]/[0.97] p-5 shadow-[0_24px_64px_rgba(0,0,0,0.75)] backdrop-blur-xl"
                   onMouseDown={(e) => e.stopPropagation()}
                 >
                   <div className="text-base font-semibold text-white">{scopeTitle}</div>
@@ -2580,20 +2703,45 @@ function App() {
                       )}
                     </span>
                   </div>
+                  {manualCount > 0 ? (
+                    <label className="mt-3 flex cursor-pointer items-start gap-2.5 rounded-xl border border-amber-400/25 bg-amber-500/10 px-3 py-2.5 text-xs text-amber-100">
+                      <input
+                        type="checkbox"
+                        className="mt-0.5 accent-amber-400"
+                        checked={analyzeScopeManual.checked}
+                        onChange={(e) => setAnalyzeScopeManual((s) => ({ ...s, checked: e.target.checked }))}
+                      />
+                      <span>
+                        {tr(
+                          `Затирать вручную расставленные данные (найдено треков с ручной разметкой: ${manualCount})`,
+                          `Overwrite manually edited data (tracks with manual markup: ${manualCount})`,
+                        )}
+                        {!analyzeScopeManual.checked ? (
+                          <span className="mt-1 block text-amber-200/70">
+                            {tr(
+                              'Без галочки треки с ручной разметкой будут пропущены.',
+                              'Without the checkbox, manually edited tracks will be skipped.',
+                            )}
+                          </span>
+                        ) : null}
+                      </span>
+                    </label>
+                  ) : null}
                   <BpmRangeSelector value={bpmRange} onChange={setBpmRange} />
-                  <div className="mt-4 flex flex-wrap justify-end gap-2">
+                  <div className="mt-4 flex flex-nowrap items-center justify-end gap-2">
                     <button
                       type="button"
                       onClick={() => setAnalyzeScope(null)}
-                      className="h-9 rounded-lg border border-white/12 bg-white/[0.04] px-3.5 text-xs font-medium text-white/80 transition hover:bg-white/10 hover:text-white"
+                      className="h-9 shrink-0 whitespace-nowrap rounded-lg border border-white/12 bg-white/[0.04] px-3.5 text-xs font-medium text-white/80 transition hover:bg-white/10 hover:text-white"
                     >
                       {tr('Отмена', 'Cancel')}
                     </button>
                     {allItems.length > 0 ? (
                       <button
                         type="button"
-                        onClick={() => runLib(allItems)}
-                        className="h-9 rounded-lg border border-white/15 bg-white/[0.08] px-3.5 text-xs font-medium text-white transition hover:bg-white/15"
+                        disabled={manualBlocked}
+                        onClick={() => runLib(allItems, analyzeScopeManual.checked)}
+                        className="h-9 shrink-0 whitespace-nowrap rounded-lg border border-white/15 bg-white/[0.08] px-3.5 text-xs font-medium text-white transition hover:bg-white/15 disabled:cursor-not-allowed disabled:opacity-40"
                       >
                         {tr(`Пересчитать все (${allItems.length})`, `Re-analyze all (${allItems.length})`)}
                       </button>
@@ -2601,8 +2749,9 @@ function App() {
                     {missingItems.length > 0 ? (
                       <button
                         type="button"
-                        onClick={() => runLib(missingItems)}
-                        className="h-9 rounded-lg bg-gradient-to-r from-sky-500 to-indigo-500 px-3.5 text-xs font-semibold text-white transition hover:from-sky-400 hover:to-indigo-400"
+                        disabled={manualBlocked}
+                        onClick={() => runLib(missingItems, analyzeScopeManual.checked)}
+                        className="h-9 shrink-0 whitespace-nowrap rounded-lg bg-gradient-to-r from-sky-500 to-indigo-500 px-3.5 text-xs font-semibold text-white transition hover:from-sky-400 hover:to-indigo-400 disabled:cursor-not-allowed disabled:opacity-40"
                       >
                         {tr(`Анализировать новые (${missingItems.length})`, `Analyze new (${missingItems.length})`)}
                       </button>
@@ -2773,6 +2922,13 @@ function App() {
           </div>
         </div>
       ) : null}
+
+      <OnboardingTour
+        open={onboardingPhase !== null && beatGridJobId == null && !settingsOpen && !updateModalOpen}
+        phase={onboardingPhase ?? 'welcome'}
+        onFinish={completeOnboardingPhase}
+        onSkip={completeOnboardingPhase}
+      />
     </div>
   )
 }

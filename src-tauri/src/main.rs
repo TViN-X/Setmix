@@ -110,6 +110,9 @@ fn main() {
     })
     .setup(|app| {
       let args: Vec<String> = std::env::args().collect();
+      if args.iter().any(|a| a.eq_ignore_ascii_case("--enable-context-menu")) {
+        let _ = shell_integration::set_context_menu_enabled(true);
+      }
       if let Some((mode, paths)) = shell_integration::parse_cli_args(&args) {
         if mode == "convert" {
           if let Some(main_win) = app.get_webview_window("main") {

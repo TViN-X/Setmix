@@ -87,6 +87,8 @@ type LibrarySidebarProps = {
   onRenameFolder: (id: string, name: string) => Promise<void>
   onDeleteFolder: (id: string) => Promise<void>
   onMoveFolder: (folderId: string, targetParentId: string | null) => Promise<void>
+  /** Временно разворачивает боковую панель (например, во время тура по функциям). */
+  forceExpand?: boolean
 }
 
 export function LibrarySidebar({
@@ -118,6 +120,7 @@ export function LibrarySidebar({
   onRenameFolder,
   onDeleteFolder,
   onMoveFolder,
+  forceExpand = false,
 }: LibrarySidebarProps) {
   const { tr } = useI18n()
   const [width, setWidth] = useState<number>(() => readSidebarWidth())
@@ -162,11 +165,21 @@ export function LibrarySidebar({
   }, [collapsed])
 
   useEffect(() => {
-    if (editing) {
-      editInputRef.current?.focus()
-      editInputRef.current?.select()
+    if (forceExpand && collapsed) {
+      setCollapsed(false)
     }
-  }, [editing])
+  }, [forceExpand, collapsed])
+
+  const editingKey = editing ? `${editing.kind}:${editing.id}` : null
+  useEffect(() => {
+    if (!editingKey) return
+    const input = editInputRef.current
+    if (!input) return
+    input.focus()
+    // Курсор в конец, без выделения: иначе первая же буква затирает всё имя.
+    const end = input.value.length
+    input.setSelectionRange(end, end)
+  }, [editingKey])
 
   useEffect(() => {
     if (creatingFolderParent !== undefined) {
@@ -754,6 +767,7 @@ export function LibrarySidebar({
         <div className="flex shrink-0 items-center gap-0.5">
           <button
             type="button"
+            data-tour="create-folder"
             onClick={() => startCreateFolder(null)}
             className="grid h-7 w-7 place-items-center rounded-lg text-white/55 transition hover:bg-white/10 hover:text-white"
             title={tr('Новая папка', 'New folder')}
@@ -763,6 +777,7 @@ export function LibrarySidebar({
           </button>
           <button
             type="button"
+            data-tour="create-playlist"
             onClick={() => (onCreateEmptyPlaylist ? startCreateEmptyPlaylist(null) : onNewPlaylist())}
             className="grid h-7 w-7 place-items-center rounded-lg text-white/55 transition hover:bg-white/10 hover:text-white"
             title={onCreateEmptyPlaylist ? tr('Новый пустой сет', 'New empty set') : tr('Создать сет из текущих треков', 'Create a set from the current tracks')}

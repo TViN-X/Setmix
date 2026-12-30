@@ -186,6 +186,8 @@ pub fn set_context_menu_enabled(enabled: bool) -> Result<bool, String> {
         .map_err(|e| format!("Не удалось определить путь к Setmix: {e}"))?;
       let exe_str = exe.to_string_lossy().to_string();
       let icon_val = format!("\"{exe_str}\",0");
+      // %1 — путь к файлу; для множественного выбора Windows передаёт его же,
+      // но с MultiSelectModel=Player пункт виден и при выделении нескольких файлов.
       let open_cmd = format!("\"{exe_str}\" --open \"%1\"");
       let convert_cmd = format!("\"{exe_str}\" --convert \"%1\"");
 
@@ -208,6 +210,16 @@ pub fn set_context_menu_enabled(enabled: bool) -> Result<bool, String> {
           "Icon".into(),
           "/d".into(),
           icon_val.clone(),
+          "/f".into(),
+        ])?;
+        // Без MultiSelectModel Windows 11 не показывает пункт в контекстном меню.
+        run_reg(&[
+          "add".into(),
+          open_key.clone(),
+          "/v".into(),
+          "MultiSelectModel".into(),
+          "/d".into(),
+          "Player".into(),
           "/f".into(),
         ])?;
         run_reg(&[
@@ -234,6 +246,15 @@ pub fn set_context_menu_enabled(enabled: bool) -> Result<bool, String> {
           "Icon".into(),
           "/d".into(),
           icon_val.clone(),
+          "/f".into(),
+        ])?;
+        run_reg(&[
+          "add".into(),
+          convert_key.clone(),
+          "/v".into(),
+          "MultiSelectModel".into(),
+          "/d".into(),
+          "Player".into(),
           "/f".into(),
         ])?;
         run_reg(&[

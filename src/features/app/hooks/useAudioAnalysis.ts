@@ -306,6 +306,7 @@ export function useAudioAnalysis(params: {
     async (
       items: Array<{ inputPath: string; inputName: string }>,
       onTrackResult?: (inputPath: string, bpm: string | null, camelotKey: string | null) => void,
+      overwriteManual = false,
     ) => {
       if (isConverting || isAnalyzingFiles || items.length === 0) return
 
@@ -345,6 +346,7 @@ export function useAudioAnalysis(params: {
                 inputPath: item.inputPath,
                 inputName: item.inputName,
                 bpmRange,
+                overwriteManual,
                 getAudioCtx: getLibAudioCtx,
                 isCancelled: () => analysisCancelRef.current,
                 tr,

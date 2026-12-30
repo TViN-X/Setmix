@@ -253,7 +253,7 @@ fn spawn_silent_update_and_relaunch(app: &AppHandle, installer_path: &Path) -> R
   } else {
     // NSIS requires /D= to be the final, unquoted argument even when the path contains spaces.
     format!(
-      "Start-Process -FilePath $installer -ArgumentList \"/S /UPDATE /D=$installDir\" -Wait"
+      "Start-Process -FilePath $installer -ArgumentList \"/S /UPDATE /CONTEXTMENU /D=$installDir\" -Wait"
     )
   };
 
@@ -268,7 +268,7 @@ Start-Sleep -Milliseconds 350\r\n\
 {install_cmd}\r\n\
 Start-Sleep -Milliseconds 300\r\n\
 if (Test-Path -LiteralPath $exePath) {{\r\n\
-  Start-Process -FilePath $exePath -WorkingDirectory $installDir\r\n\
+  Start-Process -FilePath $exePath -ArgumentList '--enable-context-menu' -WorkingDirectory $installDir\r\n\
 }}\r\n\
 Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue\r\n\
 Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue\r\n",

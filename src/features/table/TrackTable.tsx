@@ -281,6 +281,7 @@ export function TrackTable({
 
               <button
                 type="button"
+                data-tour="add-tracks"
                 onClick={onPickFiles}
                 className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-white/[0.1] bg-white/[0.05] px-2 text-xs font-medium text-white/90 transition hover:bg-white/[0.1]"
               >
@@ -294,6 +295,7 @@ export function TrackTable({
               <div className="flex shrink-0 flex-nowrap items-center gap-1.5">
                 <button
                   type="button"
+                  data-tour="analyze"
                   onClick={() => void onAnalyzeFiles()}
                   disabled={isConverting || isAnalyzingFiles || analysisTargetCount === 0}
                   className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-white/[0.1] bg-white/[0.04] px-2 text-xs font-medium text-white/85 transition hover:bg-white/[0.1] disabled:cursor-not-allowed disabled:opacity-40"
@@ -357,6 +359,7 @@ export function TrackTable({
 
                 <button
                   type="button"
+                  data-tour="convert"
                   onClick={onOpenConvertDialog}
                   disabled={isConverting || startableCount === 0}
                   className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-white/[0.1] bg-white/[0.04] px-2 text-xs font-medium text-white/85 transition hover:bg-white/[0.1] disabled:cursor-not-allowed disabled:opacity-40"
@@ -373,6 +376,7 @@ export function TrackTable({
 
                 <button
                   type="button"
+                  data-tour="export"
                   onClick={onOpenExportSetDialog}
                   disabled={jobs.length === 0 || isConverting}
                   title={tr('Экспортировать треки в папку или на USB для Pioneer / Denon', 'Export tracks to a folder or USB for Pioneer / Denon')}
